@@ -7,7 +7,7 @@ import numpy as np
 import tifffile
 from PIL import Image
 
-from support import DUST, TMP, engine, flat_photo, light_falloff, negative, test_file
+from support import DUST, TMP, engine, flat_photo, light_falloff, negative, raw_flat_photo, test_file
 
 
 def render(path, st, size=1200, **kw):
@@ -687,6 +687,21 @@ class FlatFieldTest(unittest.TestCase):
         want = span(clean, engine.Settings())
         got = span(TMP / "flat" / "vignetted.tif", engine.Settings(flat_field=str(flat)))
         self.assertLess(np.abs(got - want).max(), 0.02, f"density range {got.round(3)}, without the vignetting {want.round(3)}")
+
+
+class FlatFieldColourTest(unittest.TestCase):
+    """A flat-field photo evens out light falloff and adds no colour."""
+
+    def test_raw_flat_corrects_every_channel_alike(self):
+        from negpy.features.flatfield import logic as flatfield
+
+        gain = flatfield.compute_gain(engine.load_linear(raw_flat_photo(TMP / "flats" / "panel.dng")))
+        h, w = gain.shape[:2]
+        corner, centre = gain[0, 0], gain[h // 2, w // 2]
+        self.assertGreater(corner.min(), 1.1, "the dark corners are brightened")
+        # the panel falls off alike in every channel: a channel corrected less than the others tints the corners
+        np.testing.assert_allclose(corner, corner.mean(), atol=0.01)
+        np.testing.assert_allclose(centre, centre.mean(), atol=0.01)
 
 
 if __name__ == "__main__":
