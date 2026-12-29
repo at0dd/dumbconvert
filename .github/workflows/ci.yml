@@ -107,7 +107,11 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y libegl1 libgl1 libxkbcommon0 libfontconfig1 libdbus-1-3
       - name: NegPy tests
         working-directory: vendor/negpy
-        run: uv run --with pytest-xdist==3.8.0 pytest -q -p no:cacheprovider -n auto
+        # In parallel, except one file: its subtests are labelled with an enum, which pytest-xdist
+        # cannot send between processes.
+        run: |
+          uv run --with pytest-xdist==3.8.0 pytest -q -p no:cacheprovider -n auto --ignore tests/test_transparency_transfer.py
+          uv run pytest -q -p no:cacheprovider tests/test_transparency_transfer.py
 
   mac:
     # The tests again on a Mac (the graphics card tests only run there), then the app, as a zip to
