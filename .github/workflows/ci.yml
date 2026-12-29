@@ -2,10 +2,20 @@
 # and every push to main. Publishing a release does the same and attaches the app to the release.
 name: CI
 
+# Changes that touch only the files under paths-ignore can't affect the app, so nothing runs for them.
 on:
   pull_request:
+    paths-ignore: &not-the-app
+      - "*.md"
+      - "docs/**"
+      - "website/**"
+      - ".github/dependabot.yml"
+      - ".github/pull_request_template.md"
+      - ".github/ISSUE_TEMPLATE/**"
+      - ".github/workflows/pages.yml"
   push:
     branches: [main]
+    paths-ignore: *not-the-app
   release:
     types: [published]
 
