@@ -22,10 +22,10 @@ python3.14 -m venv .venv
 
 ## Before you open a pull request
 
-1. **Run the tests** (they open the app without a window, about a minute):
+1. **Run the tests** (they open the app without a window, a few minutes):
 
    ```sh
-   QT_QPA_PLATFORM=offscreen .venv/bin/python -m unittest discover -s tests
+   .venv/bin/python tests/run.py
    ```
 
 2. **Run the linter:** `.venv/bin/ruff check .`
@@ -34,7 +34,7 @@ python3.14 -m venv .venv
    conversion itself. Test scans are made in code by `tests/support.py`.
 4. **Try it in the real app** and say which macOS version you used in the pull request.
 
-The same tests run automatically (on Linux) for every pull request, and the Mac app is built once they pass.
+The same tests run automatically for every pull request, on Linux and then on a Mac, where the app is built too.
 
 ## Rules of the road
 
