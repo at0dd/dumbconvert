@@ -63,7 +63,7 @@ def main() -> int:
     mine = list(counts)[part - 1::parts]
     expected = sum(counts[c] for c in mine)
     # More groups than processes, so a slow group does not leave the other processes idle
-    n = min(len(mine), args.jobs * 4 if args.jobs > 1 else 1)
+    n = min(len(mine), args.jobs * 4)
     groups = [mine[i::n] for i in range(n)]
     print(f"{expected} tests in {len(mine)} classes, {args.jobs} at a time", flush=True)
 

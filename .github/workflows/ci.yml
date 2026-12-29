@@ -143,7 +143,9 @@ jobs:
           uv pip install --no-deps -e ./vendor/negpy
 
       - name: Tests
-        run: .venv/bin/python tests/run.py --jobs 3
+        # One at a time: this small machine is no quicker with more, and the tests that watch
+        # timers fail when it is overloaded.
+        run: .venv/bin/python tests/run.py --jobs 1
 
       - name: Build
         run: ./packaging/build.sh

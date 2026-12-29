@@ -123,7 +123,7 @@ def test_file(name: str = "frame", **kwargs) -> Path:
 
 def test_roll(frames: int = 4, name: str = "Test roll") -> Path:
     """A folder of test negatives (exposed a little differently, like a real roll)."""
-    folder = TMP / "rolls" / name
+    folder = TMP / "rolls" / str(frames) / name       # by length: a longer roll never reuses a shorter one
     if not folder.exists():
         for i in range(frames):
             negative(folder / f"frame{i + 1:02d}.tif", exposure=0.8 + 0.15 * i)
