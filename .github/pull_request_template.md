@@ -4,13 +4,13 @@
 
 ## How I tested it
 
-<!-- Which system (macOS / Windows / Linux), what you did in the real app, and what you saw. -->
+<!-- Which macOS version, what you did in the real app, and what you saw. -->
 
-- [ ] Tests pass: `QT_QPA_PLATFORM=offscreen .venv/bin/python -m unittest discover -s tests`
+- [ ] Tests pass: `.venv/bin/python tests/run.py`
 - [ ] Lint passes: `.venv/bin/ruff check .`
 - [ ] I added a test for this fix (or explained below why it can't have one)
 - [ ] If colours changed on purpose: the reference is updated and the reason is explained below
-- [ ] `vendor/negpy` is untouched, and no scans are included
+- [ ] No scans are included
 
 ## Screenshots / before and after
 

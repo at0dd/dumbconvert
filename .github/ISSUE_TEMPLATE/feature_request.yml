@@ -1,6 +1,5 @@
 name: Idea
 description: Something DumbConvert could do. Let's talk before anyone builds it.
-labels: [idea]
 body:
   - type: textarea
     id: what

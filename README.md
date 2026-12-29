@@ -6,23 +6,19 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/jiijii0/dumbconvert/releases/latest"><img alt="Release" src="https://img.shields.io/github/v/release/jiijii0/dumbconvert?label=release&color=2ee6ff"></a>
+  <a href="https://github.com/at0dd/dumbconvert/releases/latest"><img alt="Release" src="https://img.shields.io/github/v/release/at0dd/dumbconvert?label=release&color=2ee6ff"></a>
   <img alt="Status: beta" src="https://img.shields.io/badge/status-beta-orange">
   <img alt="macOS, Apple Silicon" src="https://img.shields.io/badge/macOS-Apple%20Silicon-000000?logo=apple&logoColor=white">
-  <img alt="Python 3.13+" src="https://img.shields.io/badge/python-3.13%2B-3776AB?logo=python&logoColor=white">
+  <img alt="Python 3.14" src="https://img.shields.io/badge/python-3.14-3776AB?logo=python&logoColor=white">
   <a href="https://github.com/marcinz606/NegPy"><img alt="Engine: NegPy" src="https://img.shields.io/badge/engine-NegPy-8a2be2"></a>
   <a href="LICENSE"><img alt="Licence: GPLv3" src="https://img.shields.io/badge/licence-GPLv3-blue"></a>
 </p>
 
 <p align="center">
-  <a href="https://github.com/jiijii0/dumbconvert/releases/tag/v0.2.1"><b>macOS</b></a>
-  &nbsp;·&nbsp;
-  <a href="https://github.com/jiijii0/dumbconvert/releases/tag/windows-0.2.1"><b>Windows</b></a>
-  &nbsp;·&nbsp;
-  <a href="https://github.com/jiijii0/dumbconvert/releases/tag/linux-0.2.1"><b>Linux</b></a>
-  <br>
-  <sub>The Windows and Linux builds have not been tested yet.</sub>
+  <a href="https://github.com/at0dd/dumbconvert/releases/latest"><b>macOS</b></a>
 </p>
+
+> This is a fork of [jiijii0/dumbconvert](https://github.com/jiijii0/dumbconvert), the original DumbConvert. It builds for macOS only.
 
 ![DumbConvert](docs/screenshot.png)
 
@@ -44,13 +40,8 @@ Made for negatives scanned with a digital camera over a white light, colour or B
 
 ## Install
 
-1. Download the zip from the [macOS release](https://github.com/jiijii0/dumbconvert/releases/tag/v0.2.1) and unzip it.
+1. Download the zip from the [macOS release](https://github.com/at0dd/dumbconvert/releases/latest) and unzip it.
 2. Move **DumbConvert** to Applications.
-
-Windows: unzip the [Windows release](https://github.com/jiijii0/dumbconvert/releases/tag/windows-0.2.1) and double-click
-`DumbConvert.exe`. Linux: download the [Flatpak](https://github.com/jiijii0/dumbconvert/releases/tag/linux-0.2.1) for your
-machine and run `flatpak install --user DumbConvert-x86_64.flatpak` (or `-aarch64` on ARM).
-These builds have not been tested yet.
 
 ### First launch
 
@@ -71,20 +62,20 @@ xattr -dr com.apple.quarantine /Applications/DumbConvert.app
 ## Run from source
 
 Needs [uv](https://docs.astral.sh/uv/) and Rust (`brew install uv rust`). uv downloads
-Python 3.13 itself, so the Python that ships with macOS (3.9, too old for this project) is
+Python 3.14 itself, so the Python that ships with macOS (3.9, too old for this project) is
 never involved.
 
 ```sh
-git clone https://github.com/jiijii0/dumbconvert.git
+git clone https://github.com/at0dd/dumbconvert.git
 cd dumbconvert
-uv venv --python 3.13
+uv venv --python 3.14
 uv pip install -r requirements.txt
 uv pip install ./vendor/negpy/negpy_core
 uv pip install --no-deps -e ./vendor/negpy
 ./run.command
 ```
 
-`./packaging/build.sh` builds the app and its zip into `dist/`.
+`./packaging/build.sh` builds the app and its zip into `dist/` (first: `uv pip install -r requirements-dev.txt`).
 
 Want to help? See [CONTRIBUTING.md](CONTRIBUTING.md): how to run the tests, and what makes a pull
 request easy to merge.
@@ -98,13 +89,9 @@ OpenStreetMap search. Nothing else leaves your computer.
 
 ## Thanks
 
+To [jiijii0](https://github.com/jiijii0/dumbconvert), who made DumbConvert.
+
 To [NegPy](https://github.com/marcinz606/NegPy), by marcinz606 and its contributors. The conversion
-engine is theirs; I built on it and tuned it for this app.
+engine is theirs; DumbConvert builds on it and tunes it for this app.
 
 GPLv3, like NegPy. See [LICENSE](LICENSE).
-
-## Support
-
-If DumbConvert saves you some time, you can buy me a coffee.
-
-[![Support me on Ko-fi](https://ko-fi.com/img/githubbutton_sm.svg)](https://ko-fi.com/jiijii0)

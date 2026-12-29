@@ -6,37 +6,35 @@ whether it fits (use the "Idea" form in Issues).
 
 ## Set up
 
-Needs Python 3.13+ and Rust (`brew install rust` on a Mac, [rustup](https://rustup.rs) elsewhere).
+Needs Python 3.14 and Rust (`brew install python@3.14 rust`).
 
 ```sh
-git clone https://github.com/jiijii0/dumbconvert.git
+git clone https://github.com/at0dd/dumbconvert.git
 cd dumbconvert
-python3 -m venv .venv
+python3.14 -m venv .venv
 .venv/bin/pip install -r requirements.txt -r requirements-dev.txt
 .venv/bin/pip install ./vendor/negpy/negpy_core
 .venv/bin/pip install --no-deps -e ./vendor/negpy
 ./run.command
 ```
 
-`run.command` starts the app on a Mac. On Linux, start it with `.venv/bin/python -m dumbconvert`.
-On Windows, use `.venv\Scripts\` wherever these steps say `.venv/bin/`, and start the app with
-`.venv\Scripts\python -m dumbconvert`.
+`run.command` starts the app.
 
 ## Before you open a pull request
 
-1. **Run the tests** (they open the app without a window, about a minute):
+1. **Run the tests** (they open the app without a window, a few minutes):
 
    ```sh
-   QT_QPA_PLATFORM=offscreen .venv/bin/python -m unittest discover -s tests
+   .venv/bin/python tests/run.py
    ```
 
 2. **Run the linter:** `.venv/bin/ruff check .`
 3. **Add a test** for the bug you fixed, so it cannot come back. `tests/test_app.py` drives the
    window like a person would (keys, clicks, the crop tool); `tests/test_engine.py` checks the
    conversion itself. Test scans are made in code by `tests/support.py`.
-4. **Try it in the real app** on your system, and say which one in the pull request.
+4. **Try it in the real app** and say which macOS version you used in the pull request.
 
-The same tests run automatically on macOS, Windows and Linux for every pull request.
+The same tests run automatically for every pull request, on Linux and then on a Mac, where the app is built too.
 
 ## Rules of the road
 
@@ -59,8 +57,7 @@ The same tests run automatically on macOS, Windows and Linux for every pull requ
 
 ## Reporting a bug
 
-Use the bug report form in Issues. Say which system you use, what you did and what happened. If the
-app has a log file (Windows: `%APPDATA%\DumbConvert\dumbconvert.log`), attach it.
+Use the bug report form in Issues. Say which macOS version you use, what you did and what happened.
 
 By contributing you agree that your contribution is licensed under the GPLv3, like the rest of the
 project.
