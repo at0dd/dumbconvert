@@ -1,0 +1,46 @@
+# Dependabot version updates: one PR a month for every ecosystem.
+# Options: https://docs.github.com/code-security/reference/supply-chain-security/dependabot-options-reference
+# One PR: https://docs.github.com/code-security/how-tos/secure-your-supply-chain/secure-your-dependencies/configuring-multi-ecosystem-updates
+#
+# Each entry must set `patterns` and `multi-ecosystem-group`. The schedule and
+# assignees live on the group.
+#
+# Not covered, on purpose: vendor/negpy (its Cargo.lock and uv.lock). Those versions
+# come with NegPy itself.
+
+version: 2
+
+multi-ecosystem-groups:
+  all-dependencies:
+    schedule:
+      interval: "monthly"
+    commit-message:
+      prefix: "chore(deps)"
+    assignees:
+      - "at0dd"
+
+updates:
+  # Actions used by .github/workflows.
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    patterns: ["*"]
+    multi-ecosystem-group: "all-dependencies"
+    cooldown:
+      default-days: 7
+
+  # requirements.txt and requirements-dev.txt.
+  - package-ecosystem: "pip"
+    directory: "/"
+    patterns: ["*"]
+    multi-ecosystem-group: "all-dependencies"
+    cooldown:
+      default-days: 7
+      semver-major-days: 21
+      semver-minor-days: 14
+      semver-patch-days: 7
+    ignore:
+      # Pinned to the versions vendor/negpy/pyproject.toml asks for. Bump them by hand
+      # when NegPy is updated.
+      - dependency-name: "rawpy"
+      - dependency-name: "tifffile"
+      - dependency-name: "wgpu"
