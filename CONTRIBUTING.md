@@ -34,7 +34,7 @@ python3.14 -m venv .venv
    conversion itself. Test scans are made in code by `tests/support.py`.
 4. **Try it in the real app** and say which macOS version you used in the pull request.
 
-The same tests run automatically on macOS for every pull request.
+The same tests run automatically (on Linux) for every pull request, and the Mac app is built once they pass.
 
 ## Rules of the road
 

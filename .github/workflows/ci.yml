@@ -53,6 +53,39 @@ jobs:
       - run: pip install -r requirements-dev.txt
       - run: ruff check .
 
+  test:
+    # DumbConvert's own tests. On Linux because Mac runners are scarce.
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    env:
+      QT_QPA_PLATFORM: offscreen   # no screen on the build machines
+      PYTHONUNBUFFERED: "1"
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.14"
+          cache: pip
+
+      # NegPy's core is Rust; rustup (already on the build machines) installs the version
+      # vendor/negpy/negpy_core/rust-toolchain.toml asks for. The build is cached between runs.
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: vendor/negpy/negpy_core
+
+      - name: Qt's system libraries
+        run: sudo apt-get update && sudo apt-get install -y libegl1 libgl1 libxkbcommon0 libfontconfig1 libdbus-1-3
+
+      - name: Install
+        run: |
+          pip install -r requirements.txt -r requirements-dev.txt
+          pip install ./vendor/negpy/negpy_core
+          pip install --no-deps -e ./vendor/negpy
+
+      - name: Tests
+        run: python -m unittest discover -s tests -v
+
   negpy:
     # NegPy's own tests, for the copy in vendor/negpy that DumbConvert changes. Linux x86-64 is the
     # one platform where its OpenCV comparisons and recorded pins apply (elsewhere they skip).
@@ -72,16 +105,13 @@ jobs:
         working-directory: vendor/negpy
         run: uv run pytest -q -p no:cacheprovider
 
-  mac:
-    # The tests, then the Mac app as a zip to download under the run's "Artifacts".
-    # Mac runners are scarce: everything that needs one is in this job, and it starts only once the
-    # Linux jobs have passed.
-    name: test and build (macOS)
-    needs: [lint, negpy]
+  build:
+    # The Mac app, as a zip to download under the run's "Artifacts". The only job that needs a Mac
+    # (PyInstaller and codesign build a Mac app only on one). Mac runners are scarce, so it starts
+    # only once everything else has passed.
+    needs: [lint, test, negpy]
     runs-on: macos-latest            # Apple silicon, like the app
-    timeout-minutes: 60
-    env:
-      PYTHONUNBUFFERED: "1"
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v7
 
@@ -90,8 +120,6 @@ jobs:
           python-version: "3.14"
           cache: pip
 
-      # NegPy's core is Rust; rustup (already on the build machines) installs the version
-      # vendor/negpy/negpy_core/rust-toolchain.toml asks for. The build is cached between runs.
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: vendor/negpy/negpy_core
@@ -102,11 +130,6 @@ jobs:
           .venv/bin/pip install -r requirements.txt -r requirements-dev.txt
           .venv/bin/pip install ./vendor/negpy/negpy_core
           .venv/bin/pip install --no-deps -e ./vendor/negpy
-
-      - name: Tests
-        env:
-          QT_QPA_PLATFORM: offscreen   # no screen on the build machines
-        run: .venv/bin/python -m unittest discover -s tests -v
 
       - name: Build
         run: ./packaging/build.sh
@@ -121,7 +144,7 @@ jobs:
   attach:
     # Adds the app to the release, once everything above has passed.
     if: github.event_name == 'release'
-    needs: [mac]
+    needs: [build]
     runs-on: ubuntu-latest
     permissions:
       contents: write                # to add a file to the release
