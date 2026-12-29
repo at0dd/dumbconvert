@@ -64,7 +64,7 @@ press ↑ or ↓ with the right hand, which is on the arrows anyway to move thro
 cyan is more red, which is why the on-screen C column has a cyan + and a red −. Unassigned actions you can
 put on a key: one-step + / − keys for every correction, copy, paste, undo, redo, export.
 
-Always the same (Ctrl instead of Cmd on Windows and Linux): Cmd+Z / Cmd+Shift+Z undo/redo, Cmd+C / Cmd+V copy/paste settings, Cmd+A select every frame
+Always the same: Cmd+Z / Cmd+Shift+Z undo/redo, Cmd+C / Cmd+V copy/paste settings, Cmd+A select every frame
 (then any correction changes them all), Cmd+E export, Esc to leave a text field. Letters typed in text fields
 never change the picture.
 
@@ -148,7 +148,7 @@ One tool is on at a time: turning one on turns the last one off. Samplers stay p
 
 ## Export formats
 
-**Export…** opens one dialog with every option: what to export (everything, this group, or the selected frames), format, size (full, long edge in pixels, or print size in cm at a dpi), colour space (sRGB, Display P3, Adobe RGB), a file-name pattern (`{name}`, `{roll}`, `{film}`, `{frame}`, `{camera}`), keep both or overwrite, one subfolder per roll, and Show in Finder (Explorer on Windows, the file manager on Linux). Every format gets the crop, rotation
+**Export…** opens one dialog with every option: what to export (everything, this group, or the selected frames), format, size (full, long edge in pixels, or print size in cm at a dpi), colour space (sRGB, Display P3, Adobe RGB), a file-name pattern (`{name}`, `{roll}`, `{film}`, `{frame}`, `{camera}`), keep both or overwrite, one subfolder per roll, and Show in Finder. Every format gets the crop, rotation
 and all adjustments, plus the roll's camera and film in its metadata.
 
 | Format | Best for |
@@ -212,8 +212,8 @@ does not fit continues on a second sheet. The sheet is drawn by NegPy's contact-
 
 ## Saving a session
 
-There are no projects or sidecar files. The save icon in the tab bar (Cmd+S, Ctrl+S on Windows
-and Linux) keeps the open rolls and their adjustments inside the app; a dot beside it shows unsaved
+There are no projects or sidecar files. The save icon in the tab bar (Cmd+S)
+keeps the open rolls and their adjustments inside the app; a dot beside it shows unsaved
 changes. Quitting with unsaved changes asks whether to save, and the next start offers the saved
 session back. A crash loses nothing either: the work in progress is written to a small recovery
 file every few seconds, in the app's data folder, and offered back at the next start.

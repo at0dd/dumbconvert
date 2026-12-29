@@ -1730,7 +1730,7 @@ class RetinaPreviewTest(AppTestCase):
 
     def test_a_dragged_slider_renders_lighter_then_sharp(self):
         from dumbconvert import engine
-        if not engine.gpu_active():
+        if not engine.gpu_active() or engine._gpu_processor() is None:
             self.skipTest("sharp drafts need the graphics card")
         win = window(1440, 900)
         win.add_rolls([test_roll(2, name="Retina drafts")])
@@ -1758,7 +1758,7 @@ class RetinaPreviewTest(AppTestCase):
     def test_a_drag_on_an_ordinary_screen_keeps_one_size(self):
         # a change of render size mid-drag decoded the scan again: the picture stalled as a slider started
         from dumbconvert import engine
-        if not engine.gpu_active():
+        if not engine.gpu_active() or engine._gpu_processor() is None:
             self.skipTest("sharp drafts need the graphics card")
         win = window(1440, 900)
         win.add_rolls([test_roll(2, name="One size drafts")])
