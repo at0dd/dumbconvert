@@ -22,9 +22,12 @@ on:
 permissions:
   contents: read
 
-concurrency:                       # a newer push to the same pull request stops the older run
+# One run at a time for each pull request, for main and for each release tag. A newer push to a pull
+# request stops its older run. On main and for releases a run always finishes; when several pull
+# requests are merged meanwhile, only the newest waits its turn, and it contains the others.
+concurrency:
   group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   lint:

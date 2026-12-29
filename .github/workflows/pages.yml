@@ -13,9 +13,9 @@ permissions:
   pages: write
   id-token: write
 
-concurrency:
+concurrency:                       # a deploy always finishes; of those waiting, only the newest runs
   group: pages
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   deploy:
