@@ -14,27 +14,7 @@ from PySide6.QtWidgets import QApplication, QCheckBox, QComboBox, QCompleter, QL
 
 import support
 from dumbconvert import pro
-from support import DUST, app, close, close_all, idle, pump, shown_picture, test_file, test_roll, window
-
-
-class AppTestCase(unittest.TestCase):
-    def tearDown(self):
-        if getattr(self, "win", None) is not None:
-            close(self.win)
-            self.win = None
-        close_all()
-
-    def open_roll(self, frames=4):
-        self.win = window()
-        self.win.add_rolls([test_roll(frames)])
-        idle(self.win)
-        return self.win
-
-    def open_frame(self, **kw):
-        self.win = window()
-        self.win.add_frames([test_file(**kw)])
-        idle(self.win)
-        return self.win
+from support import DUST, AppTestCase, app, close, idle, pump, shown_picture, test_file, test_roll, window
 
 
 class TypingTest(AppTestCase):
@@ -2622,7 +2602,7 @@ class ProToolsTest(AppTestCase):
         win.toggle_pro_tool("sampling")
         self.click(self.at(0.4, 0.4))
         win.sync_roll()                               # the default: the look, not the samplers
-        n = len(win.photos)                           # the shared test roll's size depends on the tests run before
+        n = len(win.photos)
         self.assertEqual([len(p.samplers) for p in win.photos], [1] + [0] * (n - 1))
         app.set_pref("sync", '["samplers"]')          # samplers alone: still something to sync
         win.sync_roll()

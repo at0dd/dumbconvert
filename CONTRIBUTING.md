@@ -31,7 +31,8 @@ python3.14 -m venv .venv
 2. **Run the linter:** `.venv/bin/ruff check .`
 3. **Add a test** for the bug you fixed, so it cannot come back. `tests/test_app.py` drives the
    window like a person would (keys, clicks, the crop tool); `tests/test_engine.py` checks the
-   conversion itself. Test scans are made in code by `tests/support.py`.
+   conversion itself. `tests/test_known_bugs.py` lists bugs that are not fixed yet: fix one, and its
+   test moves out of there. Test scans are made in code by `tests/support.py`.
 4. **Try it in the real app** and say which macOS version you used in the pull request.
 
 The same tests run automatically for every pull request, on Linux and then on a Mac, where the app is built too.
