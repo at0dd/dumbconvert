@@ -8512,6 +8512,7 @@ class MainWindow(QMainWindow):
             return
         pv = self.preview
         if not pv.crop_mode:                      # start editing: the frame lies on the whole picture
+            self.stop_pick()
             if pv.area_mode:
                 self.toggle_heal_area()
             if pv.heal_mode:

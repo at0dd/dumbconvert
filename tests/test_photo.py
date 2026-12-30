@@ -445,8 +445,6 @@ class CleanAreaTest(PhotoTestCase):
             for b in tools:
                 if a == b or (a, b) == ("heal", "pick"):          # healing locks the pickers away
                     continue
-                if (a, b) == ("pick", "crop"):                    # tests/test_known_bugs.py
-                    continue
                 with self.subTest(f"{a}, then {b}"):
                     tools[a][0]()
                     self.assertTrue(tools[a][1]())
@@ -548,6 +546,27 @@ class PickerTest(PhotoTestCase):
             win.toggle_pick(target)
             win.on_picked(QPointF(0.5, 0.5))
         self.assertEqual(win.current.settings, before)
+
+
+class PickerAndCropTest(PhotoTestCase):
+    def test_opening_the_crop_stops_a_picker(self):
+        """The first press on the crop frame moves it, and picks no colour."""
+        win = self.open_frame()
+        for target in ("wb", "temp", "mixer"):
+            with self.subTest(target):
+                win.toggle_pick(target)
+                win.toggle_crop()
+                idle(win)
+                self.assertFalse(win.preview.picking)
+                self.assertFalse(win._pick_button(target).property("on"), "the picker's button is still lit")
+                self.assertIn("Crop", self.message())
+                before, edits = QRectF(win.preview.crop), win.current.settings.copy()
+                c = win.preview._crop_px().topLeft()
+                drag(win.preview, c + QPointF(3, 3), c + QPointF(60, 60))
+                self.assertNotEqual(win.preview.crop, before)
+                win.toggle_crop(apply=False)
+                idle(win)
+                self.assertEqual(win.current.settings, edits)
 
 
 class CopyPasteTest(PhotoTestCase):
