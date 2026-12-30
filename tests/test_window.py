@@ -162,6 +162,50 @@ class RemovingTest(WindowTestCase):
         self.assertFalse(win.right_stack.isVisible() or win.grid.isVisible())
         win.remove_selected_frames()                              # nothing open: nothing happens
 
+    def test_undo_brings_removed_frames_back(self):
+        win = self.open_roll(4)
+        photos = list(win.photos)
+        self.select(1, 2)
+        win.nudge("density", 2)                                   # still in progress when they go
+        density = photos[1].settings.density
+        win.remove_selected_frames()
+        self.assertTrue(win.undo_btn.isEnabled())
+        win.undo()
+        idle(win)
+        self.assertEqual(win.photos, photos)
+        self.assertIs(win.current, photos[1])
+        self.assertEqual([p.settings.density for p in photos[1:3]], [density] * 2)
+        self.assertTrue(win.group.analyzed)
+        win.redo()
+        idle(win)
+        self.assertEqual(win.photos, [photos[0], photos[3]])
+        win.undo()
+        win.undo()                                                # and on to the edit before it
+        idle(win)
+        self.assertNotEqual(photos[2].settings.density, density)
+
+    def test_undo_brings_a_removed_roll_back(self):
+        win = self.open_roll(2)
+        win.add_frames([test_file()])
+        idle(win)
+        roll, frames = win.groups
+        win.remove_group(roll)
+        win.remove_group(frames)
+        idle(win)
+        self.assertEqual(win.groups, [])
+        win.undo()
+        self.assertEqual(win.groups, [frames])
+        win.undo()
+        idle(win)
+        self.assertEqual(win.groups, [roll, frames])
+        self.assertEqual([win.cards_lay.indexOf(g.card) for g in win.groups], [0, 1])
+        self.assertIs(win.group, roll)
+        self.assertTrue(win.grid.isVisible() and win.right_stack.isVisible() and win.left.isVisible())
+        self.assertEqual(len(win.photos), 2)
+        win.redo()
+        self.assertEqual(win.groups, [frames])
+        idle(win)
+
     def test_removing_while_cropping_leaves_the_crop(self):
         win = self.open_roll(2)
         win.toggle_crop()
@@ -466,13 +510,13 @@ class ContactSheetInWindowTest(WindowTestCase):
 
 class SessionTest(WindowTestCase):
     def setUp(self):
-        self.recovery = app.MainWindow._recovery_path()
-        self.session = self.recovery.with_name("session.json")
+        self.session = app.MainWindow._data_dir() / "session.json"
+        self.unreadable = self.session.with_name("session.unreadable.json")
         self.forget()
         self.addCleanup(self.forget)
 
     def forget(self):
-        for f in (self.recovery, self.session):
+        for f in (self.session, self.unreadable):
             f.unlink(missing_ok=True)
 
     def quit(self):
@@ -501,7 +545,6 @@ class SessionTest(WindowTestCase):
         left = win.height()
         win.toggle_fullscreen()
         pump(0.2)
-        win.session_dirty = lambda: False
         self.assertTrue(self.quit())
         again = app.MainWindow()
         self.addCleanup(close, again)
@@ -510,52 +553,104 @@ class SessionTest(WindowTestCase):
         self.assertFalse(again.isFullScreen())
         self.assertEqual(again.height(), left)
 
-    def test_the_recovery_file_follows_the_work(self):
+    def test_the_session_file_follows_the_work(self):
         win = self.open_roll(2)
-        win._write_recovery()
-        first = self.recovery.read_text()
-        self.assertEqual(json.loads(first)["pid"], os.getpid())
-        stamp = self.recovery.stat().st_mtime_ns
-        win._write_recovery()
-        self.assertEqual(self.recovery.stat().st_mtime_ns, stamp, "written again though nothing changed")
+        win.autosave()
+        first = self.session.read_text()
+        stamp = self.session.stat().st_mtime_ns
+        win.autosave()
+        self.assertEqual(self.session.stat().st_mtime_ns, stamp, "written again though nothing changed")
         win.current.settings.density = 1.4
-        win._write_recovery()
-        self.assertNotEqual(self.recovery.read_text(), first)
+        win.autosave()
+        self.assertNotEqual(self.session.read_text(), first)
         win.remove_group(win.group)
-        win._write_recovery()
-        self.assertFalse(self.recovery.exists())
+        win.autosave()
+        self.assertFalse(self.session.exists())
 
-    def test_another_running_window_keeps_its_recovery_file(self):
+    @unittest.skipIf(sys.platform == "win32", "file locks")
+    def test_a_second_window_leaves_the_session_alone(self):
         win = self.open_roll(2)
-        win._write_recovery()
-        data = {**json.loads(self.recovery.read_text()), "pid": 424242}
-        text = json.dumps(data)
-        self.recovery.write_text(text)
-        with mock.patch.object(app, "process_alive", lambda pid: True):
-            self.assertIsNone(win.recovery_found())
-        win.current.settings.density = 1.4
-        win._write_recovery()
-        self.assertEqual(self.recovery.read_text(), text, "wrote over the other window's work")
-        win._recovery_on = True
-        with mock.patch.object(app, "process_alive", lambda pid: False):
-            self.assertIsNotNone(win.recovery_found())
+        win.open_session()
+        win.autosave()
+        text = self.session.read_text()
+        asked = self.answer("Quit Anyway")
+        second = window()
+        second.open_session()
+        self.assertIn("already open", asked[0][0])
+        self.assertEqual(second.groups, [])
+        second.add_frames([test_file()])
+        idle(second)
+        second.autosave()
+        self.win = second
+        self.assertTrue(self.quit())
+        self.assertIn("not saved", asked[1][1])
+        self.assertEqual(self.session.read_text(), text, "wrote over the first window's work")
+        self.win = win
+        self.assertTrue(self.quit())
+        third = window()                                          # the first one has let go of it
+        third.open_session()
+        idle(third)
+        self.assertTrue(third._autosave_on)
+        self.assertEqual(len(third.photos), 2)
 
-    def test_the_question_at_start(self):
-        win = self.open_roll(2)
-        win.current.settings.density = 1.4
-        win._write_recovery()
-        for button_, rolls in (("Start Fresh", 0), ("Restore", 1)):
-            with self.subTest(button_):
-                asked = self.answer(button_)
-                new = window()
-                new.offer_restore()
-                idle(new)
-                self.assertIn("did not quit normally", asked[0][0])
-                self.assertEqual(len(new.groups), rolls)
-        self.assertEqual(new.photos[0].settings.density, 1.4)
-        new.undo()
-        idle(new)
-        self.assertEqual(new.photos[0].settings.density, engine.Settings().density, "undo does not lead to the automatic conversion")
+    def test_scans_on_a_disk_that_is_away_keep_their_adjustments(self):
+        import shutil
+        folder, away = TMP / "disk" / "Holiday", TMP / "disk-away"
+        self.addCleanup(shutil.rmtree, TMP / "disk", ignore_errors=True)
+        shutil.copytree(test_roll(2), folder)
+        win = self.win = window()
+        win.add_rolls([folder])
+        self.add_roll(2)
+        win.groups[0].photos[1].settings.density = 1.4
+        self.assertTrue(self.quit())
+
+        folder.parent.rename(away)
+        asked = self.answer("Keep")
+        without = window()
+        without.open_session()
+        idle(without)
+        self.assertIn("Holiday", asked[0][0])
+        self.assertEqual([len(g.photos) for g in without.groups], [2])
+        self.assertTrue(without.autosave())
+        self.assertEqual([g["name"] for g in json.loads(self.session.read_text())["groups"]], ["Holiday", "Test roll"])
+
+        away.rename(folder.parent)                                # connected again, and its folder dropped
+        without.add_rolls([folder])
+        idle(without)
+        self.assertEqual([g.name for g in without.groups], ["Test roll", "Holiday"])
+        self.assertEqual(without.photos[1].settings.density, 1.4)
+        self.win = without
+        self.assertTrue(self.quit())
+
+        (folder / "frame01.tif").rename(folder / "elsewhere.tif")      # one frame of it only
+        one = window()
+        one.open_session()
+        idle(one)
+        self.assertEqual([len(g.photos) for g in one.groups], [2, 1])
+        one.autosave()
+        self.assertEqual([Path(p["path"]).name for p in json.loads(self.session.read_text())["groups"][1]["photos"]],
+                         ["frame01.tif", "frame02.tif"])
+
+    def test_missing_scans_can_be_forgotten(self):
+        self.session.write_text(json.dumps({"groups": [{"kind": "roll", "name": "Gone", "photos": [{"path": "/gone/scan.tif"}]}]}))
+        self.answer("Forget")
+        win = self.open_empty()
+        win.open_session()
+        self.assertFalse(self.session.exists())
+
+    def test_a_session_that_does_not_open_is_kept_aside(self):
+        entry = {"kind": "roll", "name": "Odd", "photos": [{"path": str(test_file()), "samplers": 5}]}
+        for text in ("{half a fi", "[]", json.dumps({"groups": [entry]})):
+            with self.subTest(text[:10]):
+                self.forget()
+                self.session.write_text(text)
+                self.answer("OK")
+                win = window()
+                with mock.patch("traceback.print_exc"):
+                    win.open_session()
+                idle(win)
+                self.assertEqual(self.unreadable.read_text(), text)
+                win._session_lock.close()
 
     def test_a_session_from_another_version_still_opens(self):
         win = self.open_roll(2)
@@ -572,16 +667,16 @@ class SessionTest(WindowTestCase):
     def test_a_disk_that_cannot_be_written(self):
         win = self.open_roll(2)
         with mock.patch.object(Path, "write_text", side_effect=OSError("disk full")):
-            self.assertFalse(win.save_session())
+            self.assertFalse(win.autosave())
             self.assertIn("disk full", self.message())
-            win._write_recovery()                                 # quietly: tried again a few seconds later
-            self.answer("Save and Quit")
-            self.assertFalse(self.quit(), "quit although the session could not be saved")
+            asked = self.answer("Go Back")
+            self.assertFalse(self.quit(), "quit although the changes could not be saved")
+            self.assertIn("disk full", asked[0][1])
         self.assertFalse(self.session.exists())
+        self.assertTrue(win.autosave(), "not tried again")
 
     def test_quitting_with_work_running(self):
         win = self.open_roll(2)
-        self.assertTrue(win.save_session())
         win._export_left, win._export_total = 3, 10
         win._sheets[win.group] = True
         asked = self.answer("Go Back")
@@ -593,22 +688,6 @@ class SessionTest(WindowTestCase):
         self.assertTrue(self.quit())
         win._export_left = 0
         win._sheets.clear()
-
-    def test_quitting_without_saving_leaves_nothing_behind(self):
-        win = self.open_roll(2)
-        win.steppers["density"].set_steps(3)
-        win._write_recovery()
-        asked = self.answer("Quit Without Saving")
-        self.assertTrue(self.quit())
-        self.assertIn("1 adjusted frame has not been exported", asked[0][1])
-        self.assertFalse(self.recovery.exists() or self.session.exists())
-        idle(win)
-
-    def test_saving_nothing_forgets_the_saved_session(self):
-        win = self.open_empty()
-        self.session.write_text("{}")
-        self.assertTrue(win.save_session())
-        self.assertFalse(self.session.exists())
 
 
 class StartTest(AppTestCase):
@@ -622,8 +701,8 @@ class StartTest(AppTestCase):
                 super().__init__()
                 opened.append(self)
 
-            def offer_restore(self, ask=None):
-                opened.append("asked to restore")
+            def open_session(self):
+                opened.append("opened the session")
         fake = mock.Mock(return_value=mock.Mock(exec=lambda: 0))
         self.patch(app, "MainWindow", Window)
         with mock.patch.object(app, "QApplication", fake), mock.patch.object(sys, "argv", ["dumbconvert", *args]), \
@@ -639,10 +718,10 @@ class StartTest(AppTestCase):
     def test_it_opens_a_window_with_the_folders_given(self):
         opened, code, again = self.start(str(test_roll(2)))
         win = opened[0]
-        self.assertEqual((code, opened[1]), (0, "asked to restore"))
+        self.assertEqual((code, opened[1]), (0, "opened the session"))
         again.assert_not_called()
-        self.assertTrue(win._recovery_timer.isActive())
-        win._recovery_timer.stop()
+        self.assertTrue(win._autosave_timer.isActive())
+        win._autosave_timer.stop()
         idle(win)
         self.assertEqual(len(win.photos), 2)
         from support import close
@@ -653,10 +732,10 @@ class StartTest(AppTestCase):
         opened, code, again = self.start("a.tif", platform="darwin")
         self.assertEqual(again.call_args.args[1][1:], ["-m", "dumbconvert", "a.tif"])
         self.assertEqual(code, 0, "it could not restart, and did not carry on")
-        opened[0]._recovery_timer.stop()
+        opened[0]._autosave_timer.stop()
         opened, code, again = self.start(platform="darwin", env={"MallocSpaceEfficient": "1"})
         again.assert_not_called()
-        opened[0]._recovery_timer.stop()
+        opened[0]._autosave_timer.stop()
 
     def test_the_self_test_ends_with_its_result(self):
         with mock.patch.object(app, "self_test", return_value=1) as check:
@@ -674,7 +753,7 @@ class StartTest(AppTestCase):
         self.assertIn("SELFTEST FAILED: contact sheet\n", out.getvalue(), "something else failed too")
 
     def test_without_a_console_errors_go_to_a_log(self):
-        log = app.MainWindow._recovery_path().with_name("dumbconvert.log")
+        log = app.MainWindow._data_dir() / "dumbconvert.log"
         old = log.with_name("dumbconvert.old.log")
         self.addCleanup(lambda: [f.unlink(missing_ok=True) for f in (log, old)])
         log.write_text("the run before")

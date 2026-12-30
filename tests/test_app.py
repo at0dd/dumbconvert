@@ -2011,7 +2011,7 @@ class TopRowAndAccentTest(AppTestCase):
         x = lambda w: w.mapTo(win, w.rect().topLeft()).x()        # noqa: E731
         self.assertEqual(x(win.tab_plate) + win.tab_plate.width(), x(win.left) + win.left.width(),
                          "the tab bar is not as wide as the rolls column")
-        self.assertIs(win.save_btn.parent(), win.tab_plate, "the save icon is not part of the tab bar")
+        self.assertIs(win.undo_btn.parent(), win.tab_plate, "undo is not part of the tab bar")
         self.assertEqual(win.export_wrap.width(), win.right_stack.width())
         panels = [p for p in win.right_stack.widget(0).widget().findChildren(app.QFrame) if p.objectName() == "panel"]
         edge_l, edge_r = x(panels[0]), x(panels[0]) + panels[0].width()
@@ -2338,125 +2338,153 @@ class LoadingRevealTest(AppTestCase):
 
 
 class SessionSaveTest(AppTestCase):
-    """The save icon keeps the session; quitting asks to save; the next start offers it back.
-    Only a crash leaves work behind without a save."""
+    """Nothing to save: what was open is open again at the next start, undo steps included."""
 
     def setUp(self):
         super().setUp()
         import support
-        for name in ("session.json", "recovery.json"):
-            (support.TMP / name).unlink(missing_ok=True)
-        self.addCleanup(lambda: [(support.TMP / n).unlink(missing_ok=True) for n in ("session.json", "recovery.json")])
+        self.forget = lambda: [(support.TMP / n).unlink(missing_ok=True)
+                               for n in ("session.json", "session.unreadable.json", "recovery.json", "recovery.unreadable.json")]
+        self.forget()
+        self.addCleanup(self.forget)
 
-    def opened(self, name):
+    def opened(self, name, frames=2):
         win = window(1440, 900)
-        win.add_rolls([test_roll(2, name=name)])
+        win.add_rolls([test_roll(frames, name=name)])
         idle(win)
         return win
 
-    def quit(self, win, answer):
+    def edit(self, win, steps):
+        win.nudge("density", steps)
+        win._finish_edit()
+        return win.current.settings.density
+
+    def quit(self, win):
         from PySide6.QtGui import QCloseEvent
-        asked = []
-        win._ask_quit = lambda text, detail, can_save: asked.append((text, can_save)) or answer
+        win._ask_quit = lambda detail: self.fail(f"asked when quitting: {detail}")
         ev = QCloseEvent()
         win.closeEvent(ev)
-        return ev.isAccepted(), asked
+        self.assertTrue(ev.isAccepted())
 
-    def test_the_save_icon_saves_and_marks_unsaved_changes(self):
-        win = self.opened("Save me")
-        self.assertTrue(win.session_dirty(), "a new roll counts as unsaved")
-        win._commit_history()
-        self.assertTrue(win.save_btn.dirty)
-        win.save_btn.click()
-        self.assertTrue(win._session_path().exists())
-        self.assertFalse(win.session_dirty())
-        self.assertFalse(win.save_btn.dirty, "the dot stayed after saving")
-        win.nudge("density", 2)
-        win._history_timer.stop()
-        win._commit_history()
-        self.assertTrue(win.save_btn.dirty, "an edit did not mark the session unsaved")
-
-    def test_quitting_asks_to_save_and_each_answer_does_what_it_says(self):
-        win = self.opened("Quit roll")
-        accepted, asked = self.quit(win, "cancel")
-        self.assertFalse(accepted, "Cancel quit anyway")
-        self.assertEqual(asked, [("Save your session before quitting?", True)])
-        self.assertFalse(win._session_path().exists())
-        accepted, _ = self.quit(win, "quit")
-        self.assertTrue(accepted)
-        self.assertFalse(win._session_path().exists(), "Quit Without Saving saved")
-        win._recovery_path().write_text("{}")
-        accepted, _ = self.quit(win, "save")
-        self.assertTrue(accepted)
-        self.assertTrue(win._session_path().exists(), "Save and Quit did not save")
-        self.assertFalse(win._recovery_path().exists(), "a normal quit left a recovery file")
-        accepted, asked = self.quit(win, "cancel")    # saved, nothing running: no question at all
-        self.assertTrue(accepted)
-        self.assertEqual(asked, [])
-
-    def test_the_next_start_offers_the_saved_session(self):
-        win = self.opened("Next start")
-        win.nudge("density", 3)
-        win._history_timer.stop()
-        win._commit_history()
-        density = win.current.settings.density
-        win.save_session()
-        paths = [p.path for p in win.all_photos()]
-        asked = []
+    def restart(self, win=None):
+        """Quit `win` and start again, with no question on either side."""
+        if win is not None:
+            self.quit(win)
+        self.patch(app.QMessageBox, "exec", lambda box: self.fail(f"asked: {box.text()}"))
         fresh = window(1440, 900)
-        fresh.offer_restore(ask=lambda text, detail: asked.append(text) or True)
+        fresh.open_session()
         idle(fresh)
-        self.assertEqual(asked, ["Restore your saved session?"])
+        return fresh
+
+    def test_the_next_start_opens_what_was_open(self):
+        from PySide6.QtCore import QPointF
+        win = self.opened("Next start")
+        density = self.edit(win, 3)
+        win.current.samplers.append(QPointF(0.25, 0.5))
+        win.current.exif["camera"] = "Leica M6"
+        win.rename_group(win.group, "Roma")
+        paths = [p.path for p in win.all_photos()]
+        fresh = self.restart(win)
         self.assertEqual([p.path for p in fresh.all_photos()], paths)
-        self.assertAlmostEqual(fresh.photos[0].settings.density, density)
-        self.assertFalse(fresh.session_dirty(), "a restored session counts as unsaved")
-        other = window(1440, 900)                     # Start Fresh: nothing opens
-        other.offer_restore(ask=lambda text, detail: False)
-        self.assertEqual(other.all_photos(), [])
+        p = fresh.photos[0]
+        self.assertEqual((p.settings.density, p.exif["camera"], fresh.group.name), (density, "Leica M6", "Roma"))
+        self.assertEqual(p.samplers, [QPointF(0.25, 0.5)])
+
+    def test_undo_and_redo_go_on_after_a_restart(self):
+        win = self.opened("Undo restart")
+        steps = [win.current.settings.density, self.edit(win, 1), self.edit(win, 2), self.edit(win, 3)]
+        win.undo()
+        idle(win)
+        fresh = self.restart(win)
+        now = lambda: fresh.current.settings.density                   # noqa: E731
+        self.assertEqual(now(), steps[2])
+        self.assertTrue(fresh.undo_btn.isEnabled() and fresh.redo_btn.isEnabled())
+        fresh.redo_btn.click()
+        self.assertEqual(now(), steps[3])
+        self.assertFalse(fresh.redo_btn.isEnabled())
+        for want in (steps[2], steps[1], steps[0]):
+            fresh.undo_btn.click()
+            self.assertEqual(now(), want)
+        self.assertFalse(fresh.undo_btn.isEnabled())
+        idle(fresh)
+
+    def test_a_synced_edit_is_undone_on_every_frame_after_a_restart(self):
+        win = self.opened("Sync restart", 3)
+        before = [p.settings.density for p in win.photos]
+        self.edit(win, 3)
+        win.sync_roll()
+        idle(win)
+        synced = [p.settings.density for p in win.photos]
+        win.add_rolls([test_roll(2, name="Taken out again")])            # a removal does not break the chain
+        win.remove_group(win.group)
+        idle(win)
+        fresh = self.restart(win)
+        fresh.undo()
+        self.assertEqual([p.settings.density for p in fresh.photos], synced[:1] + before[1:])
+        fresh.redo()
+        self.assertEqual([p.settings.density for p in fresh.photos], synced)
+        idle(fresh)
+
+    def test_only_the_newest_steps_are_kept(self):
+        win = self.opened("Long history")
+        self.patch(app.MainWindow, "UNDO_KEPT", 3)
+        steps = [win.current.settings.density] + [self.edit(win, 1) for _ in range(6)]
+        idle(win)
+        fresh = self.restart(win)
+        self.assertEqual([st.density for st in fresh.current.history], steps[:1] + steps[-3:])
+        self.assertEqual(fresh.current.hindex, 3)
+
+    def test_an_edit_still_in_progress_is_kept(self):
+        win = self.opened("Killed")
+        before = win.current.settings.density
+        win.nudge("density", 4)
+        density = win.current.settings.density
+        win._history_timer.stop()                      # its undo step was not made yet...
+        self.assertTrue(win.autosave())
+        fresh = self.restart()                         # ...when the app was killed
+        self.assertEqual(fresh.current.settings.density, density)
+        fresh.undo()
+        self.assertEqual(fresh.current.settings.density, before)
+        idle(fresh)
 
     def test_a_restored_auto_crop_from_an_older_detection_is_found_again(self):
         import json
         win = self.opened("Old auto crop")
-        win.save_session()
+        self.quit(win)
         data = json.loads(win._session_path().read_text())
         settings = data["groups"][0]["photos"][0]["settings"]
         settings.update(auto_crop=True, auto_rect=[0.1, 0.1, 0.9, 0.9], auto_key="0|0|0|0.0|0.0|0.0|Free|image|1.0")
         win._session_path().write_text(json.dumps(data))
-        fresh = window(1440, 900)
-        fresh.offer_restore(ask=lambda text, detail: True)
-        st = fresh.all_photos()[0].settings
+        st = self.restart().all_photos()[0].settings
         self.assertTrue(st.auto_crop)
         self.assertTrue(st.auto_rect is None or app.engine.auto_crop_current(st), "an old detection's crop was kept")
 
-    def test_nothing_saved_means_no_question(self):
-        win = window(1440, 900)
-        win.offer_restore(ask=lambda text, detail: self.fail("asked with nothing saved"))
-        self.assertEqual(win.all_photos(), [])
+    def test_the_first_start_is_empty(self):
+        self.assertEqual(self.restart().all_photos(), [])
 
-    def test_a_crash_offers_its_own_work_first(self):
+    def test_the_files_of_the_version_before_autosave(self):
+        # its saved session, and the newer work a crash left behind: both open, the newer one wins
         import json
-        win = self.opened("Crash roll")
-        win.save_session()
-        win.nudge("density", 4)                       # work after the save, then a crash
-        win._history_timer.stop()
-        win._commit_history()
-        data = win._session()
-        data["pid"] = 0
-        win._recovery_path().write_text(json.dumps(data))
-        crashed_density = win.current.settings.density
-        asked = []
-        fresh = window(1440, 900)
-        fresh.offer_restore(ask=lambda text, detail: asked.append(text) or True)
+        win = self.opened("Shared")
+        win.add_rolls([test_roll(2, name="Only saved")])
+        idle(win)
+        data = json.loads(json.dumps(win._session()))
+        del data["undo"]
+        for g in data["groups"]:
+            for ph in g["photos"]:
+                del ph["history"], ph["hindex"], ph["levelled"], ph["samplers"]
+        win._session_path().write_text(json.dumps(data))
+        del data["groups"][1]
+        data["groups"][0]["photos"][0]["settings"]["density"] = 1.4
+        old = win._session_path().with_name("recovery.json")
+        old.write_text(json.dumps({"pid": 1, **data}))
+        fresh = self.restart()
+        self.assertEqual([g.name for g in fresh.groups], ["Shared", "Only saved"])
+        self.assertEqual(fresh.photos[0].settings.density, 1.4)
+        self.assertFalse(old.exists())
+        fresh.undo()
+        self.assertEqual(fresh.photos[0].settings.density, app.engine.Settings().density)
         idle(fresh)
-        self.assertEqual(len(asked), 1, "after restoring the crash it should not offer the save too")
-        self.assertIn("did not quit normally", asked[0])
-        self.assertAlmostEqual(fresh.photos[0].settings.density, crashed_density)
-        self.assertTrue(fresh.session_dirty(), "the work since the save is not saved yet")
-        declined = []
-        other = window(1440, 900)                     # Start Fresh on the crash: no second question
-        other.offer_restore(ask=lambda text, detail: declined.append(text) or False)
-        self.assertEqual(len(declined), 1, "Start Fresh was followed by another restore question")
-        self.assertEqual(other.all_photos(), [])
 
 
 class LightSettingTest(AppTestCase):

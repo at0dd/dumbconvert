@@ -1,6 +1,6 @@
 """Shared test setup: a headless app, settings kept away from yours, and test negatives made in code.
 
-Nothing here touches your own key bindings, presets or recovery file: QSettings and the recovery file
+Nothing here touches your own key bindings, presets or saved session: QSettings and the app's data folder
 are pointed at a temporary folder before the app module is used. Test scans are generated (no real
 scans, no licensed sample packs in the repository).
 """
@@ -40,7 +40,7 @@ from dumbconvert import app, engine, exif_panel, keys  # noqa: E402, F401  (engi
 
 for _module in (app, keys, exif_panel):
     _module.settings = _isolated_settings
-app.MainWindow._recovery_path = staticmethod(lambda: TMP / "recovery.json")
+app.MainWindow._data_dir = staticmethod(lambda: TMP)
 
 app.srgb_windows()                     # as main() does, before the QApplication
 qapp = QApplication.instance() or QApplication([])
