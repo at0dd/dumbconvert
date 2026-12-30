@@ -1,0 +1,20 @@
+# Stops the CI run of a pull request that was merged or closed, so it does not wait for a scarce Mac.
+# It joins the concurrency group ci.yml gives that pull request, which cancels the run in it.
+name: Cancel closed
+
+on:
+  pull_request_target:       # also runs for forks and for conflicts; safe, as it runs no code of theirs
+    types: [closed]
+
+permissions: {}
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  cancel:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - run: echo "Any CI run left for this pull request is cancelled."

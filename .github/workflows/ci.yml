@@ -13,6 +13,7 @@ on:
       - ".github/pull_request_template.md"
       - ".github/ISSUE_TEMPLATE/**"
       - ".github/workflows/pages.yml"
+      - ".github/workflows/cancel-closed.yml"
   push:
     branches: [main]
     paths-ignore: *not-the-app
@@ -26,7 +27,7 @@ permissions:
 # request stops its older run. On main and for releases a run always finishes; when several pull
 # requests are merged meanwhile, only the newest waits its turn, and it contains the others.
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.event.pull_request.number || github.ref }}      # cancel-closed.yml uses it too
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
