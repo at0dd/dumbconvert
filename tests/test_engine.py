@@ -688,6 +688,29 @@ class FlatFieldTest(unittest.TestCase):
         got = span(TMP / "flat" / "vignetted.tif", engine.Settings(flat_field=str(flat)))
         self.assertLess(np.abs(got - want).max(), 0.02, f"density range {got.round(3)}, without the vignetting {want.round(3)}")
 
+    def test_every_measurement_corrects_the_scan_once(self):
+        # The light meter, the roll analysis, Auto crop and the heal grid each decode the scan (corrected
+        # there) and then run the pipeline on it, which must not correct it again
+        from unittest import mock
+
+        from negpy.services.rendering import image_processor
+        st = engine.Settings(flat_field=str(flat_photo(TMP / "flat" / "flat.tif")))
+        measurements = {
+            "light meter": lambda p: engine._meter(p, st, long_edge=800),
+            "roll analysis": lambda p: engine.frame_bounds(p, st),
+            "Auto crop": lambda p: engine.find_auto_crop(p, st),
+            "heal grid": lambda p: engine.uv_grid(p, st),
+        }
+        for i, (name, measure) in enumerate(measurements.items()):
+            with self.subTest(name):
+                scan = negative(TMP / "flat" / f"once-{i}.tif", dust=False)     # its own scan: nothing cached
+                engine._processor().release_source_cache()
+                with mock.patch.object(image_processor, "apply_flatfield", wraps=image_processor.apply_flatfield) as decode, \
+                        mock.patch.object(image_processor, "precorrect_source", wraps=image_processor.precorrect_source) as again:
+                    measure(scan)
+                self.assertEqual(decode.call_count, 1, "the decode did not correct the scan")
+                self.assertEqual(again.call_count, 0, "the scan was corrected a second time")
+
 
 class FlatFieldColourTest(unittest.TestCase):
     """A flat-field photo evens out light falloff and adds no colour."""
