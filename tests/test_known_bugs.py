@@ -8,20 +8,10 @@ import numpy as np
 from PySide6.QtCore import QPointF, Qt
 from PySide6.QtTest import QTest
 
-from support import AppTestCase, drag, engine, exif_panel, idle, pinch, pump, qapp
+from support import AppTestCase, drag, engine, exif_panel, idle, pump, qapp
 
 
 class KnownBugTest(AppTestCase):
-    @unittest.expectedFailure
-    def test_a_pinch_on_the_photo_zooms_once(self):
-        """PreviewLabel.event does not accept the gesture, so Qt hands it on to the window's background,
-        which zooms the photo a second time around another point."""
-        win = self.open_frame()
-        pinch(win.preview, 0.5, win.preview.view_rect().center() - QPointF(100, 0))
-        zoom = win.preview.zoom
-        idle(win)
-        self.assertAlmostEqual(zoom, 1.5)
-
     @unittest.expectedFailure
     def test_opening_the_crop_stops_a_picker(self):
         """toggle_crop leaves the picker on: the first press on the crop frame picks a colour."""

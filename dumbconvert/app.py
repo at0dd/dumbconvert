@@ -3229,6 +3229,7 @@ class PreviewLabel(QLabel):
     def event(self, e):
         if e.type() == QEvent.NativeGesture and e.gestureType() == Qt.ZoomNativeGesture and self.source:
             self.zoom_at(self.zoom * (1.0 + e.value()), e.position())      # trackpad pinch
+            e.accept()                            # or Qt hands it on to the Backdrop, which zooms again
             return True
         return super().event(e)
 
