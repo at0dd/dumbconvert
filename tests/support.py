@@ -11,7 +11,9 @@ import os
 import sys
 import tempfile
 import time
+import unittest
 from pathlib import Path
+from unittest import mock
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
@@ -22,8 +24,9 @@ for p in (ROOT, ROOT / "vendor" / "negpy"):
 
 import numpy as np  # noqa: E402
 import tifffile  # noqa: E402
-from PySide6.QtCore import QSettings  # noqa: E402
-from PySide6.QtWidgets import QApplication  # noqa: E402
+from PySide6.QtCore import QEvent, QPoint, QPointF, QSettings, Qt  # noqa: E402
+from PySide6.QtGui import QEnterEvent, QMouseEvent, QNativeGestureEvent, QPointingDevice, QWheelEvent  # noqa: E402
+from PySide6.QtWidgets import QApplication, QMenu, QMessageBox  # noqa: E402
 
 TMP = Path(tempfile.mkdtemp(prefix="dumbconvert-tests-"))
 _INI = str(TMP / "settings.ini")
@@ -217,3 +220,116 @@ def close_all():
     for win in list(_OPEN):
         close(win)
     _OPEN.clear()
+
+
+class AppTestCase(unittest.TestCase):
+    """A test that opens the window; whatever it opened is closed again."""
+
+    def tearDown(self):
+        if getattr(self, "win", None) is not None:
+            close(self.win)
+            self.win = None
+        close_all()
+
+    def open_roll(self, frames=4):
+        self.win = window()
+        self.win.add_rolls([test_roll(frames)])
+        idle(self.win)
+        return self.win
+
+    def open_frame(self, **kw):
+        self.win = window()
+        self.win.add_frames([test_file(**kw)])
+        idle(self.win)
+        return self.win
+
+    def patch(self, target, name, value):
+        """Replace an attribute for the rest of this test."""
+        p = mock.patch.object(target, name, value)
+        p.start()
+        self.addCleanup(p.stop)
+        return value
+
+    def pref(self, key, value):
+        """A preference for this test only."""
+        app.set_pref(key, value)
+        self.addCleanup(app.set_pref, key, app.PREF_DEFAULTS[key])
+
+    def answer(self, button):
+        """Answer the message boxes the window waits on by clicking `button` (its text); returns what they asked."""
+        asked = []
+
+        class Box(QMessageBox):
+            def exec(self):
+                asked.append((self.text(), self.informativeText()))
+                next(b for b in self.buttons() if b.text() == button).click()
+                return 0
+
+            def open(self):                    # only tells something: nothing to answer
+                asked.append((self.text(), self.informativeText()))
+        self.patch(app, "QMessageBox", Box)
+        return asked
+
+    def choose(self, entry=None, module=app):
+        """Choose `entry` (its text) in the menus that open; returns the entries of each, as (text, enabled)."""
+        shown = []
+
+        class Menu(QMenu):
+            def exec(self, *_a):
+                shown.append([(a.text(), a.isEnabled()) for a in self.actions() if not a.isSeparator()])
+                if entry is not None:
+                    next(a for a in self.actions() if a.text() == entry).trigger()
+        self.patch(module, "QMenu", Menu)
+        return shown
+
+
+# ---------------------------------------------------------------------------
+# The mouse, sent straight to a widget
+# ---------------------------------------------------------------------------
+def mouse(widget, kind: str, pos, button=Qt.LeftButton, mods=Qt.NoModifier, held=True):
+    """One mouse event: "press", "move" (with `button` held, unless not `held`), "release" or "double"."""
+    pos = QPointF(pos)
+    t = {"press": QEvent.MouseButtonPress, "move": QEvent.MouseMove, "release": QEvent.MouseButtonRelease,
+         "double": QEvent.MouseButtonDblClick}[kind]
+    down = Qt.NoButton if kind == "release" or not held else button
+    QApplication.sendEvent(widget, QMouseEvent(t, pos, widget.mapToGlobal(pos), Qt.NoButton if kind == "move" else button,
+                                               down, mods))
+
+
+def drag(widget, *points, button=Qt.LeftButton):
+    """Press at the first point, move through the others, let go at the last."""
+    mouse(widget, "press", points[0], button)
+    for q in points[1:]:
+        mouse(widget, "move", q, button)
+    mouse(widget, "release", points[-1], button)
+
+
+def hover(widget, pos=None):
+    pos = QPointF(pos if pos is not None else widget.rect().center())
+    QApplication.sendEvent(widget, QEnterEvent(pos, pos, widget.mapToGlobal(pos)))
+    mouse(widget, "move", pos, held=False)
+
+
+def unhover(widget):
+    QApplication.sendEvent(widget, QEvent(QEvent.Leave))
+
+
+def wheel(widget, dy: int, pos=None, mods=Qt.NoModifier):
+    pos = QPointF(pos if pos is not None else widget.rect().center())
+    QApplication.sendEvent(widget, QWheelEvent(pos, widget.mapToGlobal(pos), QPoint(), QPoint(0, dy), Qt.NoButton, mods,
+                                               Qt.NoScrollPhase, False))
+
+
+def pinch(widget, amount: float, pos=None):
+    """Two fingers on the trackpad, apart by `amount` (0.5 = half as large again)."""
+    pos = QPointF(pos if pos is not None else widget.rect().center())
+    QApplication.sendEvent(widget, QNativeGestureEvent(Qt.ZoomNativeGesture, QPointingDevice.primaryPointingDevice(), 2,
+                                                       pos, pos, widget.mapToGlobal(pos), amount, QPointF()))
+
+
+def painted(widget) -> np.ndarray:
+    """The widget as drawn now, as an RGB array."""
+    img = widget.grab().toImage()
+    img = img.convertToFormat(img.Format.Format_RGB888)
+    a = np.frombuffer(img.constBits(), np.uint8).reshape(img.height(), img.bytesPerLine())
+    return a[:, :img.width() * 3].reshape(img.height(), img.width(), 3).astype(int)
