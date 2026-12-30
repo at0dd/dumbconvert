@@ -17,6 +17,7 @@ to Settings, and map it in `to_config`.
 import sys
 import functools
 import os
+import re
 import threading
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
@@ -1855,26 +1856,44 @@ def normalize_date(text: str) -> str | None:
     return None
 
 
+_NUMBER = r"[+-]?\d+(?:\.\d+)?"
+_ANGLE = (rf"(?P<h{{0}}>[NSEW]?)\s*(?P<d{{0}}>{_NUMBER})\s*(?:°\s*(?:(?P<m{{0}}>\d+(?:\.\d+)?)\s*'\s*"
+          rf"(?:(?P<s{{0}}>\d+(?:\.\d+)?)\s*\"\s*)?)?)?(?P<t{{0}}>[NSEW]?)")
+_COORDINATES = re.compile(rf"\(?\s*{_ANGLE.format(1)}(?:\s*[,;]\s*|\s+|(?<=[°'\"NSEW])){_ANGLE.format(2)}\s*\)?", re.I)
+_MAP_LINK = re.compile(rf"(?:@|[?&](?:ll|sll|q|query|center|coordinate|daddr)=|^geo:)({_NUMBER}),\s*({_NUMBER})", re.I)
+
+
 def parse_gps(text: str) -> tuple[float, float] | None:
     """Coordinates as copied from Apple Maps or Google Maps -> (latitude, longitude).
 
-    Takes "35.0116, 135.7681", "35.0116 135.7681", degree signs, N/S/E/W letters, and
-    Google Maps links ("…/@35.0116,135.7681,15z").
+    Takes "35.0116, 135.7681", "35.0116 135.7681", degree signs, minutes and seconds
+    (35°00'42.0"N 135°46'05.2"E), N/S/E/W letters, and links to a map ("…/@35.0116,135.7681,15z").
+    Anything else is None, an address with numbers in it included.
     """
-    import re
     t = (text or "").strip()
-    if not t:
-        return None
-    m = re.search(r"@(-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?)", t)      # a Google Maps link
+    m = _MAP_LINK.search(t.replace("%2C", ",").replace("%2c", ","))
     if m:
         lat, lon = float(m.group(1)), float(m.group(2))
     else:
-        parts = re.findall(r"(-?\d+(?:\.\d+)?)\s*°?\s*([NSEWnsew]?)", t)
-        if len(parts) < 2:
+        for marks, plain in (("′’‘´", "'"), ("″”“", '"'), ("º˚", "°"), ("−", "-")):
+            for mark in marks:
+                t = t.replace(mark, plain)
+        m = _COORDINATES.fullmatch(t.replace("''", '"'))
+        if not m:
             return None
-        (a, ha), (b, hb) = parts[0], parts[1]
-        lat = -abs(float(a)) if ha.upper() == "S" else float(a)
-        lon = -abs(float(b)) if hb.upper() == "W" else float(b)
+        angles = []
+        for i in "12":
+            deg, minutes, seconds = m["d" + i], float(m["m" + i] or 0), float(m["s" + i] or 0)
+            if minutes >= 60 or seconds >= 60 or (m["h" + i] and m["t" + i]):
+                return None
+            side = (m["h" + i] or m["t" + i]).upper()
+            value = abs(float(deg)) + minutes / 60 + seconds / 3600
+            angles.append((-value if deg.startswith("-") or side in ("S", "W") else value, side))
+        (lat, a), (lon, b) = angles
+        if a in ("E", "W") and b in ("N", "S"):              # the longitude first
+            lat, lon = lon, lat
+        elif a in ("E", "W") or b in ("N", "S"):
+            return None
     if not (-90 <= lat <= 90 and -180 <= lon <= 180):
         return None
     return lat, lon
