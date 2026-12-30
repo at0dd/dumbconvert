@@ -422,6 +422,7 @@ class CleanAreaTest(PhotoTestCase):
         win.escape()
         self.assertFalse(pv.area_mode)
         self.assertTrue(win.left.isEnabled())
+        self.assertEqual(win.area_btn.text(), "Clean", "the button goes back to its own name")
         idle(win)
 
     def test_a_click_or_a_scribble_is_not_an_area(self):
