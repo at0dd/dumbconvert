@@ -233,9 +233,18 @@ class AppTestCase(unittest.TestCase):
 
     def open_roll(self, frames=4):
         self.win = window()
+        self.add_roll(frames)
+        return self.win
+
+    def add_roll(self, frames=2):
+        """Add a roll and wait for it, "roll analysed" included: when that goes, 2.5 s later, the line
+        asking for the film stock clears the status bar, and with it the message a test looks at."""
         self.win.add_rolls([test_roll(frames)])
         idle(self.win)
-        return self.win
+        line = self.win.roll_progress
+        if line.showing_done:
+            line._hide.stop()
+            line._done_shown()
 
     def open_frame(self, **kw):
         self.win = window()
