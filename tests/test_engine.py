@@ -4,9 +4,10 @@ import dataclasses
 import unittest
 
 import numpy as np
+import tifffile
 from PIL import Image
 
-from support import DUST, TMP, engine, negative, test_file
+from support import DUST, TMP, engine, flat_photo, light_falloff, negative, raw_flat_photo, test_file
 
 
 def render(path, st, size=1200, **kw):
@@ -649,6 +650,81 @@ class RefineTest(unittest.TestCase):
 
     def test_bw(self):
         self._check(True, self.SLIDERS)
+
+
+class FlatFieldTest(unittest.TestCase):
+    """The flat field (a roll's lens correction) lines up with every scan, and is applied once."""
+
+    def test_the_flat_lines_up_with_flipped_and_turned_scans(self):
+        # Pixel-shift DNGs come flipped for the emulsion side, portrait frames turned as well (EXIF
+        # orientation 2, 5, 7), while the flat-field photo is upright. The bare light panel itself,
+        # tagged with each orientation and corrected, must come out even.
+        from negpy.features.flatfield import logic as flatfield
+        flat = flat_photo(TMP / "flat" / "flat.tif")
+        ip = engine._processor()
+        for o in range(1, 9):
+            with self.subTest(orientation=o):
+                scan = flat_photo(TMP / "flat" / f"panel-{o}.tif", orientation=o)
+                src, _, _ = ip._load_source_f32(str(scan), engine.to_config(engine.Settings(flat_field=str(flat))),
+                                                fast_decode=True)
+                ip.release_source_cache()
+                self.assertEqual(src.shape[0] > src.shape[1], o >= 5, "the scan was not turned by its tag")
+                even = flatfield.evenness(src)
+                self.assertLess(even.spread, 0.03, f"the light is still uneven: {even.low:+.3f}..{even.high:+.3f}")
+
+    def test_the_roll_is_measured_on_a_scan_corrected_once(self):
+        # Measuring the frame for the roll ran the flat field a second time: the corners came out as
+        # wrong as with no correction at all
+        clean = negative(TMP / "flat" / "neg.tif", dust=False)
+        scan = tifffile.imread(clean).astype(np.float64) / 65535
+        scan *= light_falloff(*scan.shape[:2])[..., None]
+        tifffile.imwrite(TMP / "flat" / "vignetted.tif", (scan * 65535).astype(np.uint16), photometric="rgb")
+        flat = flat_photo(TMP / "flat" / "flat.tif")
+
+        def span(path, st):
+            floors, ceils, _ = engine.frame_bounds(path, st)
+            return np.array(ceils) - np.array(floors)
+        want = span(clean, engine.Settings())
+        got = span(TMP / "flat" / "vignetted.tif", engine.Settings(flat_field=str(flat)))
+        self.assertLess(np.abs(got - want).max(), 0.02, f"density range {got.round(3)}, without the vignetting {want.round(3)}")
+
+    def test_every_measurement_corrects_the_scan_once(self):
+        # The light meter, the roll analysis, Auto crop and the heal grid each decode the scan (corrected
+        # there) and then run the pipeline on it, which must not correct it again
+        from unittest import mock
+
+        from negpy.services.rendering import image_processor
+        st = engine.Settings(flat_field=str(flat_photo(TMP / "flat" / "flat.tif")))
+        measurements = {
+            "light meter": lambda p: engine._meter(p, st, long_edge=800),
+            "roll analysis": lambda p: engine.frame_bounds(p, st),
+            "Auto crop": lambda p: engine.find_auto_crop(p, st),
+            "heal grid": lambda p: engine.uv_grid(p, st),
+        }
+        for i, (name, measure) in enumerate(measurements.items()):
+            with self.subTest(name):
+                scan = negative(TMP / "flat" / f"once-{i}.tif", dust=False)     # its own scan: nothing cached
+                engine._processor().release_source_cache()
+                with mock.patch.object(image_processor, "apply_flatfield", wraps=image_processor.apply_flatfield) as decode, \
+                        mock.patch.object(image_processor, "precorrect_source", wraps=image_processor.precorrect_source) as again:
+                    measure(scan)
+                self.assertEqual(decode.call_count, 1, "the decode did not correct the scan")
+                self.assertEqual(again.call_count, 0, "the scan was corrected a second time")
+
+
+class FlatFieldColourTest(unittest.TestCase):
+    """A flat-field photo evens out light falloff and adds no colour."""
+
+    def test_raw_flat_corrects_every_channel_alike(self):
+        from negpy.features.flatfield import logic as flatfield
+
+        gain = flatfield.compute_gain(engine.load_linear(raw_flat_photo(TMP / "flats" / "panel.dng")))
+        h, w = gain.shape[:2]
+        corner, centre = gain[0, 0], gain[h // 2, w // 2]
+        self.assertGreater(corner.min(), 1.1, "the dark corners are brightened")
+        # the panel falls off alike in every channel: a channel corrected less than the others tints the corners
+        np.testing.assert_allclose(corner, corner.mean(), atol=0.01)
+        np.testing.assert_allclose(centre, centre.mean(), atol=0.01)
 
 
 if __name__ == "__main__":
