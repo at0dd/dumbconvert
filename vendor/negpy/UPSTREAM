@@ -1,0 +1,5 @@
+# The NegPy commit this copy is based on: the base of the next three-way merge
+# (docs/details.md, "Updating NegPy"). Change it together with VERSION.
+repository: https://github.com/marcinz606/NegPy
+tag: 0.72.0
+commit: ef0ef7c270fed3e3ecb025c18f101e794003a631

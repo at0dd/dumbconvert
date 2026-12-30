@@ -273,13 +273,14 @@ map it in `to_config()`, and add a `line(...)` row in `app.py`'s `_build_more` (
 ## Updating NegPy
 
 `vendor/negpy` is a trimmed copy of NegPy with DumbConvert's own changes, so an update is a three-way
-merge. It is at release 0.72.0. In a separate clone of [NegPy](https://github.com/marcinz606/NegPy):
+merge. `vendor/negpy/UPSTREAM` names the exact NegPy commit it is based on. In a separate clone of
+[NegPy](https://github.com/marcinz606/NegPy):
 
-1. Branch from the release the copy is at, replace the files with `vendor/negpy`, and commit.
+1. Branch from the commit in `UPSTREAM`, replace the files with `vendor/negpy`, and commit.
 2. Merge the new release. Leave out what the copy leaves out (`negpy/desktop`, scanners, storage,
    translations, and their tests), but check what the engine now imports.
-3. Copy the result back, compare the versions in `requirements.txt` with NegPy's `pyproject.toml`, and
-   rebuild the core: `uv pip install ./vendor/negpy/negpy_core`.
+3. Copy the result back, set `UPSTREAM` and `VERSION` to the new release, compare the versions in
+   `requirements.txt` with NegPy's `pyproject.toml`, and rebuild the core: `uv pip install ./vendor/negpy/negpy_core`.
 4. Run both test suites. If `tests/test_colour.py` moves, find the NegPy change behind it first.
 
 ## License
