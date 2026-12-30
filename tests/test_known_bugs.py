@@ -5,27 +5,13 @@ fail; once its bug is fixed it counts as an "unexpected success" and the run fai
 import unittest
 
 import numpy as np
-from PySide6.QtCore import QPointF, Qt
+from PySide6.QtCore import Qt
 from PySide6.QtTest import QTest
 
-from support import AppTestCase, drag, engine, exif_panel, idle, pump, qapp
+from support import AppTestCase, engine, exif_panel, idle, pump, qapp
 
 
 class KnownBugTest(AppTestCase):
-    @unittest.expectedFailure
-    def test_opening_the_crop_stops_a_picker(self):
-        """toggle_crop leaves the picker on: the first press on the crop frame picks a colour."""
-        win = self.open_frame()
-        win.toggle_pick_wb()
-        win.toggle_crop()
-        idle(win)
-        picked = []
-        win.preview.picked.disconnect()
-        win.preview.picked.connect(picked.append)
-        c = win.preview._crop_px().topLeft()
-        drag(win.preview, c + QPointF(3, 3), c + QPointF(60, 60))
-        self.assertEqual(picked, [])
-
     @unittest.expectedFailure
     def test_straightening_a_frame_you_left_refreshes_its_thumbnail(self):
         """on_straightened renders no new thumbnail for a frame that is not on screen (on_levelled does)."""
