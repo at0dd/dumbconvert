@@ -1,7 +1,5 @@
 """The window's own small controls (faders, sliders, switches, tabs), driven with the mouse on their own."""
 
-import os
-import signal
 import subprocess
 import sys
 import unittest
@@ -381,15 +379,6 @@ class SystemTest(AppTestCase):
                     opened, ran = self.show_on("linux", str(TMP), sandbox=True)
                 self.assertEqual((opened, ran), ([str(TMP)] if refused else [], []))
                 self.assertEqual(message.createMethodCall.call_args.args[-1], "OpenDirectory")
-
-    @unittest.skipIf(sys.platform == "win32", "signals")
-    def test_is_a_process_running(self):
-        self.assertTrue(app.process_alive(os.getpid()))
-        p = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
-        self.assertTrue(app.process_alive(p.pid))
-        p.send_signal(signal.SIGKILL)
-        p.wait()
-        self.assertFalse(app.process_alive(p.pid))
 
     def test_a_broken_preference_is_the_default(self):
         self.pref("border_px", "wide")

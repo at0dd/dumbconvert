@@ -103,7 +103,6 @@ class Photo:
     history: list = field(default_factory=list)   # settings snapshots for undo/redo
     hindex: int = -1
     exif: dict = field(default_factory=dict)      # this frame's own EXIF values (else the roll's)
-    exported: str = ""        # the settings it was last exported with (to know what would be lost on quit)
     levelled: float = 0.0     # the angle Auto crop straightened it by (taken back when Auto goes off)
     samplers: list = field(default_factory=list)  # colour samplers (Pro toolbar): QPointF, 0..1 of the picture
 
@@ -129,6 +128,7 @@ class Group:
     outliers: int = 0
     wb_pending: bool = False  # loading: its frames wait for the roll's white balance before converting
     wb_read: dict = field(default_factory=dict)   # photo -> as-shot white balance, read so far
+    missing: list = field(default_factory=list)   # saved frames whose scans were not found: (place, as saved)
     revealed_all: bool = False  # every frame has turned from negative to converted
     card: "RollCard | None" = None
 
@@ -160,11 +160,6 @@ NOT_EDITS = ("roll_floors", "roll_ceils", "roll_axis", "roll_slope", "raw_wb", "
 # Settings that stay with one frame when copying settings to other frames.
 PER_FRAME = ("rotation", "fine_rotation", "mirror", "crop", "auto_crop", "auto_rect", "auto_key", "analysis_rect",
              "heal_spots", "heal_areas")
-
-
-def edit_key(st: engine.Settings) -> str:
-    """A frame's adjustments as text (what was measured or set up is left out)."""
-    return repr([getattr(st, f) for f in st.__dataclass_fields__ if f not in NOT_EDITS])
 
 
 def same_edits(a: engine.Settings, b: engine.Settings) -> bool:
@@ -624,24 +619,6 @@ def show_in_file_manager(path: str):
             except OSError:
                 pass
     QDesktopServices.openUrl(QUrl.fromLocalFile(path))
-
-
-def process_alive(pid: int) -> bool:
-    """Is a process with this id running? (Only asks: on Windows os.kill would end it.)"""
-    if sys.platform == "win32":
-        import ctypes
-        handle = ctypes.windll.kernel32.OpenProcess(0x1000, False, pid)      # PROCESS_QUERY_LIMITED_INFORMATION
-        if not handle:
-            return False
-        code = ctypes.c_ulong()
-        ok = ctypes.windll.kernel32.GetExitCodeProcess(handle, ctypes.byref(code))
-        ctypes.windll.kernel32.CloseHandle(handle)
-        return bool(ok) and code.value == 259                               # STILL_ACTIVE
-    try:
-        os.kill(pid, 0)
-        return True
-    except OSError:
-        return False
 
 
 def button(text: str, slot=None, name: str = "") -> QPushButton:
@@ -1920,34 +1897,16 @@ def _icon_plus(p: QPainter, _arg=None):
     p.drawLine(QPointF(4.5, 10), QPointF(15.5, 10))
 
 
-def _icon_save(p: QPainter, _arg=None):
-    """Save the session: a small disk, its shutter at the top and its label below."""
-    p.drawRoundedRect(QRectF(4.0, 4.0, 12.0, 12.0), 1.6, 1.6)
-    p.drawRect(QRectF(7.0, 4.0, 5.5, 3.6))
-    p.drawRect(QRectF(6.5, 10.5, 7.0, 5.5))
-
-
-class SaveButton(IconButton):
-    """The save icon: a small dot beside it while the session has changes it has not saved."""
-
-    def __init__(self, slot):
-        super().__init__(_icon_save, None, slot, f"Save this session: your rolls and adjustments, ready next time ({keys.MOD}+S)")
-        self.dirty = False
-
-    def set_dirty(self, dirty: bool):
-        if dirty != self.dirty:
-            self.dirty = dirty
-            self.update()
-
-    def paintEvent(self, e):
-        super().paintEvent(e)
-        if self.dirty:
-            p = QPainter(self)
-            p.setRenderHint(QPainter.Antialiasing)
-            p.setPen(Qt.NoPen)
-            p.setBrush(QColor(ACCENT))
-            p.drawEllipse(QPointF(self.width() - 5.0, 5.0), 2.4, 2.4)
-            p.end()
+def _icon_undo(p: QPainter, redo: bool = False):
+    """Undo: an arrow curving back to the left. Redo: the same, to the right."""
+    if redo:
+        p.translate(20, 0)
+        p.scale(-1, 1)
+    path = QPainterPath()
+    path.moveTo(4.5, 8.5)
+    path.cubicTo(QPointF(9.0, 5.0), QPointF(15.5, 7.0), QPointF(15.5, 14.5))
+    p.drawPath(path)
+    p.drawPolyline([QPointF(4.8, 4.2), QPointF(4.5, 8.5), QPointF(8.8, 9.0)])
 
 
 def _icon_chevron_down(p: QPainter, _arg=None):
@@ -4198,11 +4157,13 @@ class MainWindow(QMainWindow):
         self._clipboard_samplers: list = []
         self._fullscreen = False
         self._was_maximized = False
-        self._recovery_on = True                      # off while another running window owns the file
-        self._recovery_text = ""
-        self._saved_text = ""                         # the session as last saved by hand ("" = never)
-        self._recovery_timer = QTimer(interval=4000)
-        self._recovery_timer.timeout.connect(self._write_recovery)
+        self._session_lock = None                     # held while this window owns the saved session
+        self._autosave_on = True                      # off while another running copy of the app owns it
+        self._saved_text: str | None = None           # the session file's content, as last written
+        self._save_error = ""                         # why the last autosave failed ("" = it did not)
+        self._missing_rolls: list = []                # saved rolls whose scans were not found: (place, as saved)
+        self._autosave_timer = QTimer(interval=4000)
+        self._autosave_timer.timeout.connect(self.autosave)
         self._stale_thumb: Photo | None = None    # frame whose filmstrip picture lags behind an edit
         self.export_opts = engine.ExportOptions()
         self.export_extra: dict = {}
@@ -4245,7 +4206,7 @@ class MainWindow(QMainWindow):
         self._fixed_shortcuts = []
         for seq, fn in [(QKeySequence.Copy, self.copy_settings), (QKeySequence.Paste, self.paste_settings),
                         (QKeySequence.Undo, self.undo), (QKeySequence.Redo, self.redo),
-                        ("Ctrl+Shift+Z", self.redo), ("Ctrl+E", self.open_export), (QKeySequence.Save, self.save_session),
+                        ("Ctrl+Shift+Z", self.redo), ("Ctrl+E", self.open_export),
                         (QKeySequence.SelectAll, self.grid.selectAll), (Qt.Key_Escape, self.escape),
                         ("Ctrl+Backspace", self.remove_selected_frames)]:
             sc = QShortcut(QKeySequence(seq), self, activated=fn)
@@ -4364,6 +4325,7 @@ class MainWindow(QMainWindow):
         self.title_box.setVisible(working)            # the photo's name only over the photo
         for sc in self._shortcuts + self._fixed_shortcuts:
             sc.setEnabled(working)
+        self._update_undo_buttons()
         (self.bindings_page if index == 2 else self.settings_page if index == 3 else self.preview).setFocus()
         if index == 1:
             self.refresh_exif()
@@ -4621,9 +4583,13 @@ class MainWindow(QMainWindow):
         self.add_btn = IconButton(_icon_plus, None, self._add_menu, "Add a roll (a folder) or single frames")
         self.add_btn.setMinimumHeight(0)
         self.add_btn.setFixedSize(26, 24)
-        self.save_btn = SaveButton(self.save_session)
-        self.save_btn.setMinimumHeight(0)
-        self.save_btn.setFixedSize(38, 28)            # in the tab bar, after the Settings gear
+        self.undo_btn = IconButton(_icon_undo, False, self.undo, f"Undo ({keys.MOD}+Z)")
+        self.redo_btn = IconButton(_icon_undo, True, self.redo, f"Redo ({keys.MOD}+Shift+Z)")
+        for b in (self.undo_btn, self.redo_btn):      # in the tab bar, after the Settings gear
+            b.setFocusPolicy(Qt.NoFocus)
+            b.setMinimumHeight(0)
+            b.setFixedSize(30, 28)
+            b.setEnabled(False)
         hdr_row = QHBoxLayout()
         hdr_row.addWidget(hdr)
         hdr_row.addStretch(1)
@@ -5003,16 +4969,17 @@ class MainWindow(QMainWindow):
             plate_lay.addWidget(b)
             self.tab_buttons.append(b)
         self.tab_buttons[0].setChecked(True)
-        sep = QFrame()                                # the save icon: part of the bar, after a hairline
+        sep = QFrame()                                # undo and redo: part of the bar, after a hairline
         sep.setFixedSize(1, 16)
         sep.setStyleSheet(f"background: {COLORS['edge_lo']};")
         plate_lay.addSpacing(2)
         plate_lay.addWidget(sep, 0, Qt.AlignVCenter)
         plate_lay.addSpacing(2)
-        self.save_btn.setParent(plate)
-        self.save_btn.setObjectName("tab")
-        self.save_btn.rest_color = COLORS["text"]    # brighter than the tab names: it is an action
-        plate_lay.addWidget(self.save_btn)
+        for b in (self.undo_btn, self.redo_btn):
+            b.setParent(plate)
+            b.setObjectName("tab")
+            b.rest_color = COLORS["text"]             # brighter than the tab names: they are actions
+            plate_lay.addWidget(b)
         plate.setMinimumWidth(LEFT_W)                    # as wide as the rolls column under it, or as its names need
         tabs.addWidget(plate, 0, Qt.AlignVCenter)
         tabs.addSpacing(22)                           # the gaps of the columns below: the name sits over the photo
@@ -5683,6 +5650,11 @@ class MainWindow(QMainWindow):
         if files:
             batches.append((files[0].parent.name, self._images_in(files)))
         last = None
+        back = self._bring_back_missing()             # its disk was connected since: with its edits, not anew
+        if back:
+            known = {ph.path for g in back for ph in g.photos}
+            batches = [(name, [] if known.issuperset(imgs) else imgs) for name, imgs in batches]
+            last = back[-1]
         for name, imgs in batches:
             if not imgs:
                 continue
@@ -5840,9 +5812,19 @@ class MainWindow(QMainWindow):
         if len(rows) == len(g.photos):
             self.remove_group(g)
             return
+        self._remove_frames(g, [g.photos[r] for r in rows])
+        self.statusBar().showMessage(f"Removed {len(rows)} frame(s); files untouched. {keys.MOD}+Z brings them back.", 6000)
+
+    def _remove_frames(self, g: Group, gone: list[Photo], undoable: bool = True):
+        """Take some of a roll's frames out of it (not all: that is remove_group)."""
         if self.preview.crop_mode:
             self.toggle_crop(apply=False)
-        gone = [g.photos[r] for r in rows]
+        if g is not self.group:
+            self.show_group(g)
+        self._finish_edit()
+        rows = [g.photos.index(ph) for ph in gone]
+        if undoable:
+            self._record_removal(g, self.groups.index(g), list(zip(rows, gone)))
         self._forget(gone)
         self.current = None                          # nothing left to finish for a frame that is going
         for ph in gone:
@@ -5853,7 +5835,40 @@ class MainWindow(QMainWindow):
         if g.kind == "roll":
             g.analyzed = False
             self.analyze_roll(g)                     # the roll's baseline was measured with those frames
-        self.statusBar().showMessage(f"Removed {len(gone)} frame(s); files untouched.", 4000)
+        self._update_undo_buttons()
+
+    def _record_removal(self, g: Group, place: int, frames: list):
+        """Taking frames out of the list is a step for Cmd+Z too: with everything saved as you go, their
+        edits would be gone for good. `frames`: (row, photo) of each, or [] for the whole roll."""
+        before = self._seq_now
+        self._history_seq += 1
+        self._seq_now = self._history_seq
+        self._batches = self._batches[-49:] + [{"frames": {}, "seq": self._seq_now, "prev": before,
+                                                "removed": (g, place, frames)}]
+        self._redo_batches.clear()
+
+    def _put_back(self, g: Group, place: int, frames: list):
+        """Undo a removal: the roll, or some of its frames, where they were and with their edits."""
+        if self.preview.crop_mode:
+            self.toggle_crop(apply=False)
+        if g not in self.groups:
+            place = min(place, len(self.groups))
+            self._add_group(g, [])
+            self.groups.insert(place, self.groups.pop())
+            self.cards_lay.removeWidget(g.card)
+            self.cards_lay.insertWidget(place, g.card)
+        for row, ph in frames:                       # in the filmstrip's order, so each lands on its own row
+            g.photos.insert(row, ph)
+        for ph in ([ph for _row, ph in frames] or g.photos):
+            if ph.thumb is None and not ph.failed:   # removed before it was converted
+                self._start_loading(ph)
+        self._refresh_group_item(g)
+        self.show_group(g)
+        if frames:
+            self.grid.setCurrentRow(frames[0][0], QItemSelectionModel.ClearAndSelect)
+        if g.kind == "roll" and (frames or not g.analyzed):
+            g.analyzed = False
+            self.analyze_roll(g)
 
     def confirm_remove_group(self, g: Group):
         """The trash (or the right-click menu): ask first, then take the roll out of the list."""
@@ -5863,7 +5878,7 @@ class MainWindow(QMainWindow):
         box = QMessageBox(self)
         box.setIcon(QMessageBox.Warning)
         box.setText(f"Remove {what} from the list?")
-        box.setInformativeText("The scans on disk are not touched. Its edits in this session are lost.")
+        box.setInformativeText(f"The scans on disk are not touched. {keys.MOD}+Z brings it back, until you quit.")
         go = box.addButton("Remove", QMessageBox.DestructiveRole)
         box.addButton("Cancel", QMessageBox.RejectRole)
         box.setDefaultButton(go)
@@ -5871,12 +5886,15 @@ class MainWindow(QMainWindow):
         if box.clickedButton() is go:
             self.remove_group(g)
 
-    def remove_group(self, g: Group):
+    def remove_group(self, g: Group, undoable: bool = True):
         if g not in self.groups:
             return
         if self.preview.crop_mode:
             self.toggle_crop(apply=False)
+        self._finish_edit()
         i = self.groups.index(g)
+        if undoable:
+            self._record_removal(g, i, [])
         self._forget(g.photos)
         if self.roll_box.parent() is g.card:         # the shared details widget lives in the open card
             self.roll_box.setVisible(False)
@@ -5893,7 +5911,9 @@ class MainWindow(QMainWindow):
                 self.show_group(self.groups[min(i, len(self.groups) - 1)])
             else:
                 self._show_empty()
-        self.statusBar().showMessage(f"Removed {g.name} from the list. The files are untouched.", 4000)
+        self._update_undo_buttons()
+        self.statusBar().showMessage(f"Removed {g.name} from the list. The files are untouched."
+                                     + (f" {keys.MOD}+Z brings it back." if undoable else ""), 6000)
 
     def _show_empty(self):
         """Nothing loaded any more: back to the first screen."""
@@ -5911,194 +5931,256 @@ class MainWindow(QMainWindow):
         self.export_wrap.setVisible(False)
         self._update_toolbars()
 
-    # ----- Saving the session, and recovery after a crash ---------------------------------------
-    # The save icon (Cmd+S) keeps the session (rolls, frames, adjustments) in one place of the app's
-    # own, offered back at the next start. Nothing is saved without asking, except a recovery file
-    # written every few seconds and removed again on a normal quit: if it is still there at the
-    # next start, the app did not quit normally, and the work since the last save comes back.
-    @staticmethod
-    def _recovery_path() -> Path:
-        from PySide6.QtCore import QStandardPaths
-        return Path(QStandardPaths.writableLocation(QStandardPaths.AppDataLocation) or Path.home() / ".dumbconvert") / "recovery.json"
+    # ----- The session: saved as you go, back at the next start ----------------------------------
+    # As in Lightroom there is nothing to save: the open rolls, their frames, adjustments and undo
+    # steps are written to one file of the app's own every few seconds (when something changed) and
+    # on quitting, and the next start opens them again.
+    UNDO_KEPT = 100       # undo steps kept per frame from one start to the next
 
-    def _session(self) -> dict:
-        from dataclasses import asdict
-        return {"pid": os.getpid(), "groups": [
-            {"kind": g.kind, "name": g.name, "stock_id": g.stock_id, "no_stock": g.no_stock, "camera": g.camera, "lens": g.lens, "date": g.date,
-             "location": g.location, "location_label": g.location_label, "push_pull": g.push_pull,
-             "photos": [{"path": str(ph.path), "settings": asdict(ph.settings), "exif": ph.exif} for ph in g.photos]}
-            for g in self.groups]}
+    @staticmethod
+    def _data_dir() -> Path:
+        from PySide6.QtCore import QStandardPaths
+        return Path(QStandardPaths.writableLocation(QStandardPaths.AppDataLocation) or Path.home() / ".dumbconvert")
 
     def _session_path(self) -> Path:
-        return self._recovery_path().with_name("session.json")
+        return self._data_dir() / "session.json"
 
-    def _session_text(self, data: dict | None = None) -> str:
-        """The session's content, to compare: what a save keeps (no process id, no save time)."""
-        import json
-        groups = (data if data is not None else self._session()).get("groups", [])
-        return json.dumps(groups, sort_keys=True, default=str)
+    def _session(self) -> dict:
+        rolls, dropped = [], {}                       # dropped: photo -> undo steps too old to keep
+        for g in self.groups:
+            rows = []
+            for ph in g.photos:
+                dropped[ph] = max(0, min(len(ph.history) - 1 - self.UNDO_KEPT, ph.hindex - 1))
+                rows.append((ph, self._saved_photo(ph, dropped[ph])))
+            for i, entry in g.missing:                # not found this time: kept as they were
+                rows.insert(i, (None, entry))
+            rolls.append((rows, {"kind": g.kind, "name": g.name, "stock_id": g.stock_id, "no_stock": g.no_stock,
+                                 "camera": g.camera, "lens": g.lens, "date": g.date, "location": g.location,
+                                 "location_label": g.location_label, "push_pull": g.push_pull,
+                                 "photos": [entry for _ph, entry in rows]}))
+        for i, entry in self._missing_rolls:
+            rolls.insert(i, ([], entry))
+        places = {ph: (r, i) for r, (rows, _g) in enumerate(rolls) for i, (ph, _e) in enumerate(rows) if ph}
+        return {"groups": [g for _rows, g in rolls], "undo": self._saved_batches(places, dropped)}
 
-    def session_dirty(self) -> bool:
-        """Rolls are open and they changed since the last save (or were never saved)."""
-        return bool(self.groups) and self._session_text() != self._saved_text
+    @staticmethod
+    def _saved_photo(ph: Photo, dropped: int) -> dict:
+        now = vars(ph.settings)
+        steps = ph.history[:1] + ph.history[1 + dropped:]       # the automatic conversion is where undo ends
+        return {"path": str(ph.path), "settings": dict(now), "exif": ph.exif, "levelled": ph.levelled,
+                "samplers": [(q.x(), q.y()) for q in ph.samplers],
+                "history": [{k: v for k, v in vars(st).items() if v != now[k] and k not in NOT_EDITS}
+                            for st in steps],                   # of each step, what differs from the settings now
+                "hindex": ph.hindex - dropped}
 
-    def _update_saved_mark(self):
-        if hasattr(self, "save_btn"):
-            self.save_btn.set_dirty(self.session_dirty())
+    def _saved_batches(self, places: dict, dropped: dict) -> dict:
+        """The undo steps that reached several frames, each frame by its place in the saved rolls.
+        A removal cannot be undone at the next start: the steps either side of it are joined."""
+        joined = {b["seq"]: b["prev"] for b in self._batches + self._redo_batches if "removed" in b}
 
-    def save_session(self) -> bool:
-        """Cmd+S / the save icon: this session, ready to restore at the next start."""
-        import datetime
-        import json
-        self._commit_history()
-        path = self._session_path()
-        if not self.groups:
-            path.unlink(missing_ok=True)
-            self._saved_text = ""
-            self.statusBar().showMessage("Nothing open to save.", 3000)
-            self._update_saved_mark()
+        def seq(n: int) -> int:
+            while n in joined:
+                n = joined[n]
+            return n
+
+        def saved(batches: list) -> list:
+            return [{"seq": b["seq"], "prev": seq(b["prev"]),
+                     "frames": [(*places[ph], i - dropped[ph]) for ph, i in b["frames"].items()
+                                if ph in places and i > dropped[ph]]}
+                    for b in batches if "removed" not in b]
+        return {"now": seq(self._seq_now), "count": self._history_seq,
+                "batches": saved(self._batches), "redo": saved(self._redo_batches)}
+
+    def autosave(self) -> bool:
+        """Write the session if it changed. False when it could not be written (tried again in a moment)."""
+        if not self._autosave_on:
             return True
-        data = self._session()
-        data.pop("pid", None)
-        data["saved_at"] = datetime.datetime.now().isoformat(timespec="minutes")
+        import json
+        path = self._session_path()
         try:
-            path.parent.mkdir(parents=True, exist_ok=True)
-            tmp = path.with_suffix(".tmp")
-            tmp.write_text(json.dumps(data))
-            tmp.replace(path)                         # never a half-written file
-        except OSError as err:
-            self.statusBar().showMessage(f"Could not save the session: {err}", 6000)
+            if self.groups or self._missing_rolls:
+                text = json.dumps(self._session())
+                if text != self._saved_text:
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    tmp = path.with_suffix(".tmp")
+                    tmp.write_text(text)
+                    tmp.replace(path)                 # never a half-written file
+            else:
+                text = ""
+                path.unlink(missing_ok=True)
+        except (OSError, TypeError, ValueError) as err:
+            self._save_error = str(err)
+            self.statusBar().showMessage(f"Your changes could not be saved: {err}", 6000)
             return False
-        self._saved_text = self._session_text(data)
-        n = len(self.all_photos())
-        self.statusBar().showMessage(f"Session saved: {n} frame{'s' if n != 1 else ''}.", 3000)
-        self._update_saved_mark()
+        self._saved_text, self._save_error = text, ""
         return True
 
-    def saved_session(self) -> dict | None:
-        """The session saved with the save icon, if its photos are still there."""
+    def _lock_session(self) -> bool:
+        """Only one running copy of the app may write the session. The system lets go of this lock
+        by itself when the app ends, however it ends."""
+        try:
+            import fcntl
+        except ImportError:                           # Windows
+            return True
+        try:
+            self._data_dir().mkdir(parents=True, exist_ok=True)
+            self._session_lock = open(self._data_dir() / "session.lock", "w")
+        except OSError:
+            return True                               # nor can the session be written: autosave says so
+        try:
+            fcntl.flock(self._session_lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            self._session_lock.close()
+            self._session_lock = None
+            return False
+        except OSError:                               # a disk without locks
+            pass
+        return True
+
+    def open_session(self):
+        """At start: everything as it was when the app was last open."""
+        if not self._lock_session():
+            self._autosave_on = False
+            self._tell(f"{APP_NAME} is already open.", "What you do in this second window is not saved.")
+            return
+        path = self._session_path()
+        data = self._read_session(path)
+        # Versions before autosave left their unsaved work here after a crash: it is newer than their session
+        old = path.with_name("recovery.json")
+        crashed = self._read_session(old)
+        if crashed:
+            known = {ph.get("path") for g in crashed["groups"] for ph in g.get("photos", [])}
+            data = {"groups": crashed["groups"] + [g for g in (data or {"groups": []})["groups"] if not known.intersection(
+                ph.get("path") for ph in g.get("photos", []))]}
+        if data:
+            try:
+                self.restore_session(data)
+            except Exception:                         # never a start that fails every time
+                traceback.print_exc()
+                self._set_aside(path)
+                self._tell("Not everything from last time could be opened.",
+                           f"The saved session was kept as session.unreadable.json in {path.parent}.")
+        if self.autosave():
+            old.unlink(missing_ok=True)
+        if self._missing_rolls:
+            self._ask_missing()
+
+    def _read_session(self, path: Path) -> dict | None:
         import json
         try:
-            data = json.loads(self._session_path().read_text())
-        except (OSError, ValueError):
+            data = json.loads(path.read_text())
+            if isinstance(data["groups"], list):
+                return data
+        except FileNotFoundError:
             return None
-        photos = [ph for g in data.get("groups", []) for ph in g.get("photos", []) if Path(ph.get("path", "")).exists()]
-        return data if photos else None
+        except (OSError, ValueError, KeyError, TypeError):
+            pass
+        self._set_aside(path)
+        return None
 
-    def offer_restore(self, ask=None):
-        """At start, one question at most: the work a crash left behind (it is newer than any save),
-        else the saved session. Start Fresh means fresh: the other one is not offered after it.
-        `ask(text, detail)` -> True to restore (a dialog; tests pass their own)."""
-        ask = ask or self._ask_restore
-        saved = self.saved_session()
-        crashed = self.recovery_found()
-        if crashed:
-            n = sum(len(g.get("photos", [])) for g in crashed.get("groups", []))
-            if ask(f"{APP_NAME} did not quit normally last time.",
-                   f"Restore the {n} frame{'s' if n != 1 else ''} you were working on, with their adjustments?"):
-                self.restore_session(crashed)
-                self._saved_text = self._session_text(saved) if saved else ""
-                self._update_saved_mark()
-            return
-        if saved:
-            n = sum(len(g.get("photos", [])) for g in saved.get("groups", []))
-            rolls = len(saved.get("groups", []))
-            when = str(saved.get("saved_at", "")).replace("T", " at ")
-            if ask("Restore your saved session?",
-                   f"{n} frame{'s' if n != 1 else ''} in {rolls} roll{'s' if rolls != 1 else ''}"
-                   + (f", saved on {when}." if when else ".")):
-                self.restore_session(saved)
-                self._saved_text = self._session_text()
-                self._update_saved_mark()
+    @staticmethod
+    def _set_aside(path: Path):
+        """Keep a copy of a session that does not open: the next autosave writes over the file."""
+        import shutil
+        try:
+            shutil.copyfile(path, path.with_suffix(".unreadable.json"))
+        except OSError:
+            pass
 
-    def _ask_restore(self, text: str, detail: str) -> bool:
+    def _tell(self, text: str, detail: str):
         box = QMessageBox(self)
         box.setIcon(QMessageBox.NoIcon)
         box.setText(text)
         box.setInformativeText(detail)
-        restore = box.addButton("Restore", QMessageBox.AcceptRole)
-        box.addButton("Start Fresh", QMessageBox.RejectRole)
-        box.setDefaultButton(restore)
+        box.addButton("OK", QMessageBox.AcceptRole)
+        box.open()
+
+    def _ask_missing(self):
+        """Rolls whose scans are gone, or on a disk that is not connected."""
+        names = [str(entry.get("name", "Roll")) for _i, entry in self._missing_rolls]
+        box = QMessageBox(self)
+        box.setIcon(QMessageBox.NoIcon)
+        box.setText(f"The scans of {names[0]} were not found." if len(names) == 1 else f"The scans of {len(names)} rolls were not found.")
+        box.setInformativeText(("" if len(names) == 1 else "\n".join(names[:12]) + ("\n…" if len(names) > 12 else "") + "\n\n")
+                               + "If they are on a disk that is not connected, keep the adjustments: "
+                               "they come back with the scans.")
+        keep = box.addButton("Keep", QMessageBox.AcceptRole)
+        forget = box.addButton("Forget", QMessageBox.DestructiveRole)
+        box.setDefaultButton(keep)
         box.exec()
-        return box.clickedButton() is restore
+        if box.clickedButton() is forget:
+            self._missing_rolls = []
+            self.autosave()
 
-    def _write_recovery(self):
-        self._update_saved_mark()
-        if not self._recovery_on:
-            return
-        import json
-        path = self._recovery_path()
-        if not self.groups:
-            path.unlink(missing_ok=True)
-            self._recovery_text = ""
-            return
-        text = json.dumps(self._session())
-        if text != self._recovery_text:
-            try:
-                path.parent.mkdir(parents=True, exist_ok=True)
-                tmp = path.with_suffix(".tmp")
-                tmp.write_text(text)
-                tmp.replace(path)                    # never a half-written file
-                self._recovery_text = text
-            except OSError:
-                pass
-
-    def recovery_found(self) -> dict | None:
-        """The session a crashed run left behind (None after a normal quit, or while another
-        window of the app is still running and owns the file)."""
-        import json
-        path = self._recovery_path()
-        try:
-            data = json.loads(path.read_text())
-        except (OSError, ValueError):
-            return None
-        pid = int(data.get("pid") or 0)
-        if pid and pid != os.getpid() and process_alive(pid):
-            self._recovery_on = False                # that run is alive: the file is its, not ours
-            return None
-        photos = [ph for g in data.get("groups", []) for ph in g.get("photos", []) if Path(ph.get("path", "")).exists()]
-        return data if photos else None
+    def _bring_back_missing(self) -> list[Group]:
+        """The missing rolls whose scans are there again, opened with their adjustments."""
+        found = [e for _i, e in self._missing_rolls if any(Path(ph.get("path", "")).exists() for ph in e.get("photos", []))]
+        if not found:
+            return []
+        self._missing_rolls = [(i, e) for i, e in self._missing_rolls if not any(e is f for f in found)]
+        n = len(self.groups)
+        self.restore_session({"groups": found})
+        return self.groups[n:]
 
     def restore_session(self, data: dict):
         def tuples(v):                               # JSON turned every tuple into a list
             return tuple(tuples(x) for x in v) if isinstance(v, list) else v
-        fields_ = engine.Settings.__dataclass_fields__
-        last = None
-        for gd in data.get("groups", []):
-            entries = [ph for ph in gd.get("photos", []) if Path(ph.get("path", "")).exists()]
-            if not entries:
+
+        def known(d: dict) -> dict:                  # the settings this version has
+            return {k: tuples(v) for k, v in d.items() if k in engine.Settings.__dataclass_fields__}
+        places, first = {}, None                     # places: (roll, frame) as saved -> photo
+        for r, gd in enumerate(data.get("groups", [])):
+            entries = gd.get("photos", [])
+            here = [Path(e.get("path", "")).is_file() for e in entries]
+            if not any(here):
+                if entries:
+                    self._missing_rolls.append((r, gd))
                 continue
             g = Group(kind=gd.get("kind", "frames"), name=gd.get("name", "Roll"))
             for k in ("stock_id", "no_stock", "camera", "lens", "date", "location", "location_label", "push_pull"):
                 setattr(g, k, gd.get(k, getattr(g, k)))
+            g.missing = [(i, e) for i, e in enumerate(entries) if not here[i]]
             self._add_group(g, [])
-            for e in entries:
-                photo = Photo(path=Path(e["path"]), group=g)
-                try:
-                    photo.settings = engine.Settings(**{k: tuples(v) for k, v in e.get("settings", {}).items() if k in fields_})
-                except TypeError:
-                    pass
-                photo.settings.flat_field = self.flat_field
-                photo.settings.light = pref("light")       # the setup of now, not of last time
-                if photo.settings.auto_rect and not engine.auto_crop_current(photo.settings):
-                    photo.settings.auto_rect, photo.settings.auto_key = None, ""   # found by an older detection
+            first = first or g
+            for i, e in enumerate(entries):
+                if not here[i]:
+                    continue
+                photo = places[r, i] = Photo(path=Path(e["path"]), group=g)
+                st = photo.settings = engine.Settings(**known(e.get("settings", {})))
+                st.flat_field = self.flat_field
+                st.light = pref("light")                   # the setup of now, not of last time
+                if st.auto_rect and not engine.auto_crop_current(st):
+                    st.auto_rect, st.auto_key = None, ""   # found by an older detection
                 if "stock" not in e.get("settings", {}):   # saved before the film's name was kept
-                    photo.settings.stock = g.stock.get("displayName", "") if g.stock else ""
+                    st.stock = g.stock.get("displayName", "") if g.stock else ""
                 photo.exif = dict(e.get("exif") or {})
-                auto = engine.Settings()                         # undo still leads back to the automatic conversion
-                for f in NOT_EDITS:
-                    setattr(auto, f, getattr(photo.settings, f))
-                photo.history, photo.hindex = [auto], 0
-                if not same_edits(auto, photo.settings):
-                    photo.history.append(photo.settings.copy())
-                    photo.hindex = 1
+                photo.levelled = e.get("levelled", 0.0)
+                photo.samplers = [QPointF(x, y) for x, y in e.get("samplers", [])]
+                photo.history = [engine.Settings(**{**vars(st), **known(step)}) for step in e.get("history", [])]
+                photo.hindex = min(max(e.get("hindex", 0), 0), len(photo.history) - 1)
+                if not photo.history:                      # saved before undo was: it leads to the automatic conversion
+                    auto = engine.Settings()
+                    for f in NOT_EDITS:
+                        setattr(auto, f, getattr(st, f))
+                    photo.history, photo.hindex = [auto], 0
+                if not same_edits(photo.history[photo.hindex], st):     # saved in the middle of an edit
+                    photo.history = photo.history[:photo.hindex + 1] + [st.copy()]
+                    photo.hindex += 1
                 g.photos.append(photo)
                 self._start_loading(photo)
             self._refresh_group_item(g)
-            last = g
-        if last:
-            self.show_group(self.groups[0])
-            self.statusBar().showMessage("Restored what you were working on.", 5000)
+        undo = data.get("undo")
+        if undo and not self._history_seq:
+            def batches(saved: list) -> list:
+                return [{"seq": b["seq"], "prev": b["prev"],
+                         "frames": {places[r, i]: step for r, i, step in b["frames"] if (r, i) in places}} for b in saved]
+            self._batches, self._redo_batches = batches(undo["batches"]), batches(undo["redo"])
+            self._seq_now, self._history_seq = undo["now"], undo["count"]
+        if first:
+            self.show_group(first)
+            n = sum(len(g.missing) for g in self.groups)
+            if n:
+                self.statusBar().showMessage(f"{n} frame(s) were not found; their adjustments are kept.", 8000)
 
     def _frame_edited(self, row: int) -> bool:
         """Was the frame in this row of the filmstrip adjusted by hand?"""
@@ -6107,58 +6189,41 @@ class MainWindow(QMainWindow):
         ph = self.photos[row]
         return bool(ph.history) and not same_edits(ph.history[0], ph.settings)
 
-    def unexported(self) -> list[Photo]:
-        """Frames with adjustments that have not been exported as they are now."""
-        out = []
-        for ph in self.all_photos():
-            edited = bool(ph.history) and not same_edits(ph.history[0], ph.settings)
-            if ph.ok and edited and ph.exported != edit_key(ph.settings):
-                out.append(ph)
-        return out
-
-    def _ask_quit(self, text: str, detail: str, can_save: bool) -> str:
-        """The question before quitting: "save", "quit" or "cancel"."""
+    def _ask_quit(self, detail: str) -> bool:
+        """The question before quitting, only when quitting would lose something."""
         box = QMessageBox(self)
         box.setIcon(QMessageBox.NoIcon)
-        box.setText(text)
+        box.setText("Quit now?")
         box.setInformativeText(detail)
-        save = box.addButton("Save and Quit", QMessageBox.AcceptRole) if can_save else None
-        quit_btn = box.addButton("Quit Without Saving" if can_save else "Quit Anyway", QMessageBox.DestructiveRole)
-        cancel = box.addButton("Cancel" if can_save else "Go Back", QMessageBox.RejectRole)
-        box.setDefaultButton(save or cancel)
+        quit_btn = box.addButton("Quit Anyway", QMessageBox.DestructiveRole)
+        box.setDefaultButton(box.addButton("Go Back", QMessageBox.RejectRole))
         box.exec()
-        clicked = box.clickedButton()
-        return "save" if clicked is save else "quit" if clicked is quit_btn else "cancel"
+        return box.clickedButton() is quit_btn
 
     def closeEvent(self, e):
-        self._commit_history()
-        running = []
+        self._finish_edit()
+        lost = []
         if self._sheets:
-            running.append("A contact sheet is still being made: quitting leaves it unfinished.")
+            lost.append("A contact sheet is still being made: quitting leaves it unfinished.")
         if self._export_left > 0:
             done = self._export_total - self._export_left
-            running.append(f"An export is still running: {done} of {self._export_total} files are written, "
-                           "quitting stops the rest.")
-        dirty = self.session_dirty()
-        if dirty or running:
-            if dirty:
-                text = "Save your session before quitting?"
-                n = len(self.unexported())
-                lines = ["Saving keeps your rolls and adjustments for next time."]
-                if n:
-                    lines.append(f"{n} adjusted frame{'s have' if n > 1 else ' has'} not been exported.")
-            else:
-                text, lines = "Quit now?", []
-            answer = self._ask_quit(text, "\n".join(running + lines), can_save=dirty)
-            if answer == "cancel" or (answer == "save" and not self.save_session()):
-                e.ignore()
-                return
+            lost.append(f"An export is still running: {done} of {self._export_total} files are written, "
+                        "quitting stops the rest.")
+        if not self._autosave_on:
+            if self.groups:
+                lost.append(f"{APP_NAME} was open twice: the rolls in this window are not saved.")
+        elif not self.autosave():
+            lost.append(f"Your latest changes could not be saved ({self._save_error}): quitting loses them.")
+        if lost and not self._ask_quit("\n".join(lost)):
+            e.ignore()
+            return
         if not self._fullscreen:
             self._save_window()
         self.export_pool.clear()                      # exports not started yet are dropped
-        self._recovery_timer.stop()
-        if self._recovery_on:
-            self._recovery_path().unlink(missing_ok=True)   # a normal quit: nothing to recover
+        self._autosave_timer.stop()
+        if self._session_lock is not None:
+            self._session_lock.close()
+            self._session_lock = None
         e.accept()
 
     def all_photos(self) -> list[Photo]:
@@ -7195,7 +7260,6 @@ class MainWindow(QMainWindow):
         p = p or self.current
         if p is None:
             return
-        self._update_saved_mark()                 # the save icon's dot: changes not saved yet
         before = self._seq_now
         self._step(p)
         if p is self.current and self._pending_batch:   # the selected frames changed with it: one step
@@ -7207,6 +7271,12 @@ class MainWindow(QMainWindow):
             self._record_batch(frames, before)
         if p is self.current:
             self._update_undo_buttons()
+
+    def _finish_edit(self):
+        """An edit still waiting for its pause becomes its undo step now."""
+        if self._history_timer.isActive():
+            self._history_timer.stop()
+            self._commit_history()
 
     def _step(self, p: Photo):
         """One undo step for this frame, if its settings changed since its last one."""
@@ -7226,6 +7296,7 @@ class MainWindow(QMainWindow):
             return                                # this frame alone: its own undo covers it
         self._batches = self._batches[-49:] + [{"frames": frames, "seq": self._seq_now, "prev": before}]
         self._redo_batches.clear()
+        self._update_undo_buttons()
 
     def _restore_photo(self, p: Photo, idx: int):
         snap = p.history[idx].copy()
@@ -7242,41 +7313,61 @@ class MainWindow(QMainWindow):
     def _restore(self, idx: int):
         self._restore_photo(self.current, idx)
 
-    def undo(self):
-        if not self.current:
-            return
-        if self._history_timer.isActive():        # finish the edit in progress first
-            self._history_timer.stop()
-            self._commit_history()
+    def _undo_batch(self) -> dict | None:
+        """The last thing done, when it reached several frames or took some out of the list."""
         b = self._batches[-1] if self._batches else None
-        if b and b["seq"] == self._seq_now:       # the last thing done reached several frames
+        return b if b and b["seq"] == self._seq_now else None
+
+    def _redo_batch(self) -> dict | None:
+        b = self._redo_batches[-1] if self._redo_batches else None
+        return b if b and b["prev"] == self._seq_now else None
+
+    def undo(self):
+        self._finish_edit()                       # the edit in progress first
+        b = self._undo_batch()
+        if b:
             self._batches.pop()
-            for ph, idx in b["frames"].items():
-                if ph.hindex == idx:
-                    self._restore_photo(ph, idx - 1)
-            self._seq_now = b["prev"]
             self._redo_batches.append(b)
-            self.toast.show_text(f"Undone on {len(b['frames'])} photos")
-            return
-        if self.current.hindex > 0:
+            self._seq_now = b["prev"]
+            if "removed" in b:
+                g, _place, frames = b["removed"]
+                self._put_back(*b["removed"])
+                self.toast.show_text(f"{len(frames) or len(g.photos)} photos are back")
+            else:
+                for ph, idx in b["frames"].items():
+                    if ph.hindex == idx:
+                        self._restore_photo(ph, idx - 1)
+                self.toast.show_text(f"Undone on {len(b['frames'])} photos")
+        elif self.current and self.current.hindex > 0:
             self._restore(self.current.hindex - 1)
+        self._update_undo_buttons()
 
     def redo(self):
-        b = self._redo_batches[-1] if self._redo_batches else None
-        if b and b["prev"] == self._seq_now:
+        self._finish_edit()                       # a new edit since the undo: nothing left to redo
+        b = self._redo_batch()
+        if b:
             self._redo_batches.pop()
-            for ph, idx in b["frames"].items():
-                if ph.hindex == idx - 1 and idx < len(ph.history):
-                    self._restore_photo(ph, idx)
-            self._seq_now = b["seq"]
+            if "removed" in b:
+                g, _place, frames = b["removed"]
+                if frames:
+                    self._remove_frames(g, [ph for _row, ph in frames], undoable=False)
+                else:
+                    self.remove_group(g, undoable=False)
+            else:
+                for ph, idx in b["frames"].items():
+                    if ph.hindex == idx - 1 and idx < len(ph.history):
+                        self._restore_photo(ph, idx)
+                self.toast.show_text(f"Redone on {len(b['frames'])} photos")
             self._batches.append(b)
-            self.toast.show_text(f"Redone on {len(b['frames'])} photos")
-            return
-        if self.current and self.current.hindex < len(self.current.history) - 1:
+            self._seq_now = b["seq"]
+        elif self.current and self.current.hindex < len(self.current.history) - 1:
             self._restore(self.current.hindex + 1)
+        self._update_undo_buttons()
 
     def _update_undo_buttons(self):
-        pass                                      # undo / redo live on Cmd+Z / Cmd+Shift+Z only
+        p, here = self.current, self.main_stack.currentIndex() == 0      # not on the Keys and Settings tabs
+        self.undo_btn.setEnabled(bool(here and (self._undo_batch() or (p and p.hindex > 0))))
+        self.redo_btn.setEnabled(bool(here and (self._redo_batch() or (p and p.hindex < len(p.history) - 1))))
 
     def _set_before(self, on: bool):
         self._show_before = on
@@ -7446,7 +7537,7 @@ class MainWindow(QMainWindow):
             return                                # removed from the list meanwhile
         untouched = len(p.history) == 1 and same_edits(p.history[0], st)
         st.fine_rotation = p.levelled = angle
-        if automatic and untouched:               # where undo ends, and not an edit to be asked about on quit
+        if automatic and untouched:               # where undo ends, and not an edit of yours
             p.history[0].fine_rotation = angle
         last = p.history[p.hindex] if p.history else None
         if last is not None and p.hindex > 0 and last.auto_crop and abs(last.fine_rotation) < 0.05:
@@ -8906,7 +8997,6 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage(f"Exporting {self._export_total - self._export_left} of {self._export_total}…")
         for p in photos:
             st = p.settings.copy()
-            p._exporting = edit_key(p.settings)
             p._trash_after = trash
             g = p.group
             is_roll = bool(g and g.kind == "roll")
@@ -8925,7 +9015,6 @@ class MainWindow(QMainWindow):
             self._export_errors += 1
             self._export_failed.append(f"{photo.path.name}: {msg[7:]}")
         else:
-            photo.exported = getattr(photo, "_exporting", "")
             out = Path(msg)
             # only when the new file is really there, and is not the scan itself
             if getattr(photo, "_trash_after", False) and out.is_file() and out.stat().st_size > 0 \
@@ -8982,7 +9071,7 @@ class MainWindow(QMainWindow):
             if not gone.intersection(g.photos):
                 continue
             if gone.issuperset(g.photos):
-                self.remove_group(g)
+                self.remove_group(g, undoable=False)     # the scans themselves are gone
                 continue
             for ph in [ph for ph in g.photos if ph in gone]:
                 g.photos.remove(ph)
@@ -9663,12 +9752,12 @@ def self_test(path: str) -> int:
 
 def _log_without_console():
     """Started without a console (Windows runs the app with pythonw), errors go to dumbconvert.log
-    next to the recovery file, so it can be sent with a bug report. The previous run's log is kept
+    next to the saved session, so it can be sent with a bug report. The previous run's log is kept
     as dumbconvert.old.log."""
     if sys.stderr is not None and sys.stdout is not None:
         return
     try:
-        log = MainWindow._recovery_path().with_name("dumbconvert.log")
+        log = MainWindow._data_dir() / "dumbconvert.log"
         log.parent.mkdir(parents=True, exist_ok=True)
         if log.exists():
             log.replace(log.with_name("dumbconvert.old.log"))
@@ -9706,8 +9795,8 @@ def main():
     app.setStyleSheet(make_style())
     win = MainWindow()
     win.show()
-    win.offer_restore()                              # a crash's work, else the saved session; else nothing to ask
-    win._recovery_timer.start()
+    win.open_session()                               # what was open last time
+    win._autosave_timer.start()
     if len(sys.argv) > 1:          # allow: python -m dumbconvert file1.tif folder/ ...
         win.add_rolls([Path(a) for a in sys.argv[1:]])
     sys.exit(app.exec())

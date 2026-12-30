@@ -108,7 +108,9 @@ metadata written into exported files: **date**, **location**, **camera**, **lens
 
 ## Editing tools
 
-- **Undo / Redo** (Cmd+Z / Cmd+Shift+Z), per frame. An edit becomes one step once you pause.
+- **Undo / Redo** (Cmd+Z / Cmd+Shift+Z), per frame, or the ↶ ↷ buttons beside the tabs. An edit becomes one step once you
+  pause. A change that reached several frames is undone on all of them, and removing frames or a roll can be undone
+  until you quit.
 - **Strip and Grid views**: the two icons at the right of the bottom bar. Grid shows the whole roll where the photo
   was (the slider beside them sets the frame size); click or Cmd/Shift-click to select, and the panels edit the
   selection as in the strip. Double-click a frame to open it; Crop, Heal and full view open it too.
@@ -210,13 +212,15 @@ does not fit continues on a second sheet. The sheet is drawn by NegPy's contact-
 | Settings ▸ Accent | The colour of what is chosen: purple, blue, gold or teal |
 | Settings ▸ Vintage theme | The look of a minilab scanner's software around 2000 (a Windows 2000 desktop: grey bevelled buttons and panels, white sunken fields, navy title-bar headers, Tahoma). Only the look changes; every control stays where it is. The accent is fixed to navy while it is on |
 
-## Saving a session
+## Everything is saved
 
-There are no projects or sidecar files. The save icon in the tab bar (Cmd+S)
-keeps the open rolls and their adjustments inside the app; a dot beside it shows unsaved
-changes. Quitting with unsaved changes asks whether to save, and the next start offers the saved
-session back. A crash loses nothing either: the work in progress is written to a small recovery
-file every few seconds, in the app's data folder, and offered back at the next start.
+There is nothing to save, and no projects or sidecar files. The open rolls, their adjustments and their undo
+steps (the last 100 of each frame) are written to one file in the app's data folder every few seconds and when you
+quit, and the next start opens them again. Remove a roll from the list when you are done with it; the scans are
+never touched.
+
+Scans that are not found at the start, on a disk that is not connected for example, keep their adjustments until
+they are back.
 
 The place search in the Exif tab sends the words you type to Photon (photon.komoot.io), a free
 search over OpenStreetMap. No key or account is used, and nothing else leaves your computer.

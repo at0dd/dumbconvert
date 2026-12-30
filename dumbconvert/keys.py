@@ -129,7 +129,7 @@ DEFAULT_BINDINGS = {
 # Always the same, so they are not on the drawing's menu.
 FIXED = [(f"{MOD}+Z / {MOD}+Shift+Z", "Undo / redo"), (f"{MOD}+C / {MOD}+V", "Copy settings / paste to selected"),
          (f"{MOD}+A", "Select every frame (then any correction changes them all)"),
-         (f"{MOD}+E", "Export…"), (f"{MOD}+S", "Save this session (offered back at the next start)"),
+         (f"{MOD}+E", "Export…"),
          ("Esc", "Leave a text field, cancel the crop, leave full screen")]
 
 # The drawing: rows of (label on the cap, key name or None if it can't be bound, width in key units)

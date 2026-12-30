@@ -52,7 +52,7 @@ The same tests run automatically for every pull request, on Linux and then on a 
 - **AI help is fine**, as long as you have read the change, tested it, and can explain it.
 - **Keep it simple.** Every option added is one more thing for everyone to understand. The defaults
   and the reasons behind them are in [docs/details.md](docs/details.md).
-- **Settings are not touched by tests.** If a test needs `QSettings` or the recovery file, go through
+- **Settings are not touched by tests.** If a test needs `QSettings` or the saved session, go through
   `tests/support.py`, which points them at a temporary folder.
 
 ## Reporting a bug
