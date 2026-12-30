@@ -166,6 +166,18 @@ class ZoomTest(PhotoTestCase):
         idle(win)
 
 
+class PinchTest(PhotoTestCase):
+    def test_a_pinch_on_the_photo_zooms_once(self):
+        """Not a second time by the window's background, around another point."""
+        win = self.open_frame()
+        pos = win.preview.view_rect().center() - QPointF(100, 0)
+        pinch(win.preview, 0.5, pos)
+        self.assertAlmostEqual(win.preview.zoom, 1.5)
+        pinch(win.preview, 0.2, pos)              # zoomed already
+        self.assertAlmostEqual(win.preview.zoom, 1.8)
+        idle(win)
+
+
 class CropWithTheMouseTest(PhotoTestCase):
     def crop(self, *box):
         win = self.win
