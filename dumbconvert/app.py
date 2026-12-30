@@ -8119,7 +8119,7 @@ class MainWindow(QMainWindow):
         if not on:
             self.preview._update_cursor()
             self._heal_queue = []                 # clicks still waiting for the map belong to this session
-        self.heal_btn.setText("Done Healing" if on else "Heal Dust")
+        self.heal_btn.setText("Done Healing" if on else "Heal")
         self.heal_btn.setProperty("on", on)
         self.heal_btn.style().unpolish(self.heal_btn)
         self.heal_btn.style().polish(self.heal_btn)
@@ -8244,7 +8244,7 @@ class MainWindow(QMainWindow):
         if not on:
             pv._update_cursor()
             self._area_queue = []
-        self.area_btn.setText("Done Cleaning" if on else "Clean Area")
+        self.area_btn.setText("Done Cleaning" if on else "Clean")
         self._mark(self.area_btn, on)
         self._tool_lock(on, ("heal_area", "zoom", "escape", "undo", "redo"), self.area_btn)
         if on:

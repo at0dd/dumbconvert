@@ -2667,6 +2667,7 @@ class ProToolsTest(AppTestCase):
         win.toggle_heal()
         self.assertFalse(pv.loupe_shown(), "the loupe showed while healing")
         win.toggle_heal()
+        self.assertEqual(win.heal_btn.text(), "Heal", "the button goes back to its own name")
         win.toggle_pro_tool("loupe")
         self.assertIsNone(pv.hires, "the full-resolution picture stayed after the loupe went away")
 
