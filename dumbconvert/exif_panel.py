@@ -162,8 +162,10 @@ class DateField(QDateEdit):
         draw_chevron(self)
 
     def keyPressEvent(self, e):
-        if e.key() in (Qt.Key_Delete, Qt.Key_Backspace) and self.date() != self.NONE and \
-                self.currentSection() == QDateEdit.NoSection:
+        # Clears the date (Backspace is the Mac's "delete"), but while you type it corrects the typing.
+        # Typed text is not the field's date until the typing ends (no keyboard tracking).
+        typing = self.lineEdit().text() != self.textFromDateTime(self.dateTime())
+        if e.key() in (Qt.Key_Delete, Qt.Key_Backspace) and self.date() != self.NONE and not typing:
             self.setDate(self.NONE)
             return
         super().keyPressEvent(e)

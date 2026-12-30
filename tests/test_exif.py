@@ -10,7 +10,7 @@ import piexif
 from PySide6.QtCore import QDate, QEvent, Qt
 from PySide6.QtGui import QKeyEvent
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QWidget
+from PySide6.QtWidgets import QApplication, QDateEdit, QWidget
 
 import support
 from support import AppTestCase, engine, exif_panel, idle, pump
@@ -224,6 +224,29 @@ class DateFieldTest(unittest.TestCase):
                 self.d.set_iso(text)
                 self.assertEqual(self.d.iso(), want)
         self.assertTrue(self.d.property("empty"))
+
+    def test_delete_clears_the_date(self):
+        for key in (Qt.Key_Delete, Qt.Key_Backspace):          # Backspace is "delete" on a Mac's keyboard
+            with self.subTest(key):
+                self.d.set_iso("2024-05-06")
+                self.got.clear()
+                self.d.setFocus()
+                QTest.keyClick(self.d, key)
+                self.assertEqual((self.d.iso(), self.got), ("", [""]))
+                self.assertEqual(self.d.text(), "No date")
+                QTest.keyClick(self.d, key)                    # nothing left to clear
+                self.assertEqual((self.d.iso(), self.got), ("", [""]))
+
+    def test_delete_while_typing_corrects_the_typing(self):
+        self.d.set_iso("2024-05-06")
+        self.d.setFocus()
+        self.d.setSelectedSection(QDateEdit.DaySection)
+        QTest.keyClicks(self.d, "1")
+        QTest.keyClick(self.d, Qt.Key_Backspace)
+        QTest.keyClicks(self.d, "2")
+        self.assertEqual(self.got, [])
+        QTest.keyClick(self.d, Qt.Key_Return)
+        self.assertEqual((self.d.iso(), self.got), ("2024-05-02", ["2024-05-02"]))
 
     def test_a_click_anywhere_opens_the_calendar_on_this_month(self):
         QTest.mouseClick(self.d, Qt.LeftButton, Qt.NoModifier, self.d.rect().center() / 2)
