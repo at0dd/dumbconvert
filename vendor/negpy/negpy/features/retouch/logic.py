@@ -1,5 +1,6 @@
 import hashlib
 import math
+from collections.abc import Iterable
 from typing import List, Optional, Tuple
 
 import negpy_core
@@ -50,35 +51,20 @@ _DETECT_HAIR_FILL_GAIN = 2.0  # cap on that σ, × the σ with hairs filled, so 
 # Below this normalized density the film is clear base or holder; noise there is not dust.
 _DETECT_PROXY_MIN = 0.15
 
-# Manual heal gate. A painted stroke marks a *search area*, not a stamp: only pixels that
-# stand out from the film around them are repaired, so clean grain under a generous brush
-# stays byte-identical. The gate is two-sided because dust is a bright outlier in density
-# and a scratch a dark one (#791).
-#
-# The excess is measured on a 3x3 mean of the local high-pass, against the MAD σ of that
-# same quantity over the stroke's neighbourhood. Averaging drops uncorrelated grain by 3
-# while a defect of 2 px or more keeps its full excess, and measuring σ keeps the bars
-# valid on any film and scanner. An absolute density threshold cannot separate the two.
-_MANUAL_Z_HI = 8.0
-# Grow bar for the hysteresis below: the floor a connected pixel must clear to join a
-# defect already found. Absolute, or a fraction of the core's strength for a defect whose
-# skirt is proportionally deep.
-_MANUAL_Z_GROW = 2.0
-_MANUAL_Z_GROW_FRAC = 0.25
-# Backstop bar: a stroke whose strongest pixel never reaches _MANUAL_Z_HI is rescaled
-# against its own maximum, so a faint but real defect still repairs. Under this bar the
-# stroke stays a no-op: the brush found clean film.
-_MANUAL_Z_MIN = 5.0
-# Local-statistics window, as a multiple of the brush radius. Wide enough that a defect
-# filling the brush cannot set its own baseline.
-_MANUAL_WIN_FACTOR = 3.0
-# Soft edge on the search area, so a defect crossing the brush rim does not repair to a
-# hard line.
+# Soft edge where an exclusion stroke releases the optical score, so a defect crossing the brush
+# rim does not repair to a hard line.
 _MANUAL_RIM_PX = 1.5
 
-# Transport scratches (#788): a nearly straight mark a few px wide running the length of
-# the film. Per pixel it sits under the manual-heal seed bar, so no per-pixel gate can
-# reach it. Only integrating along the line finds it.
+# Search strokes: only the marks the optical detector finds under the stroke are repaired. Dust is
+# dense and a scratch thin, so the detector runs on the density and on its negative. One seed bar,
+# no texture ramp: only clean grain has to stay under the bar.
+_PAINT_Z = 5.0
+# Cap on the detector size under paint, px at HEAL_SIZE_REF. The size follows the brush so a
+# mark that fills it is not its own background; the cap bounds the windows of a wide brush.
+_PAINT_SIZE_MAX = 16.0
+
+# Transport scratches: a nearly straight mark a few px wide along the film. Per pixel it sits
+# under the spot seed bar, so only integrating along the line finds it.
 #
 # Cross-section band-pass: film grain is finer, image structure broader.
 _SCRATCH_FINE_PX = 1.2
@@ -124,7 +110,10 @@ _IR_DETECT_REF = 1600
 # IR ratio-normalization base window (px at _IR_DETECT_REF, pinned like HEAL_SIZE_REF).
 # Defects wider than about half of it depress their own base.
 _IR_BASE_WIN = 25
-_IR_GAIN_IDENTITY = 0.97  # gain is identity at/above this ratio
+_IR_GAIN_IDENTITY = 0.97  # clean-film ratio; gain is identity at/above it with IR Threshold at 0
+# IR Threshold 1 lowers the repair onset by this much, so a shallow dip (faint dust, an image
+# ghost in the IR plane) is left alone.
+_IR_ONSET_REACH = 0.15
 _IR_GAIN_CLAMP = 2.0  # caps misregistration halos
 # Per-channel refraction γ, fitted per frame. The patent values under-correct file IR.
 _IR_GAMMA_LO = 1.0
@@ -242,8 +231,20 @@ def split_hairs(mask: np.ndarray) -> Tuple[np.ndarray, Optional[np.ndarray]]:
     return negpy_core.split_hairs(np.ascontiguousarray(mask, dtype=np.uint8), (_HAIR_MIN_AREA, _HAIR_MIN_ELONG))
 
 
-def _texture_win(shape: Tuple[int, ...], dust_size: int) -> int:
-    return int(max(7, max(1.0, float(dust_size)) * film_scale(shape) * 4.0)) * 2 + 1
+def _texture_win(base_size: float) -> int:
+    return int(max(7, base_size * 4.0)) * 2 + 1
+
+
+def _dust_stats_px(dens: np.ndarray, base_size: float) -> Tuple[np.ndarray, ...]:
+    """``compute_dust_stats`` from a density plane, with the largest defect in plane px. A crop
+    passes the size of its frame: its own shape says nothing about the film footprint."""
+    v_win = int(max(3, base_size * 3.0)) * 2 + 1
+    # Median: the level of the film around a defect narrower than half the window. Opening:
+    # identity on the soft ramp of a tonal edge and on anything wider than a speck, both of
+    # which the median alone calls dense. Whichever is higher is the background.
+    disk = negpy_core.ellipse_kernel((2 * int(round(base_size)) + 1,) * 2)
+    constants = (_PROXY_MIN_SPREAD, _DETECT_AVG_PX, _DETECT_MAD_GAIN, _DETECT_SIGMA_MIN)
+    return negpy_core.dust_stats(dens, v_win, _texture_win(base_size), disk, constants)
 
 
 def compute_dust_stats(img: ImageBuffer, dust_size: int) -> Tuple[np.ndarray, ...]:
@@ -251,16 +252,8 @@ def compute_dust_stats(img: ImageBuffer, dust_size: int) -> Tuple[np.ndarray, ..
     expensive part of a detection pass, cacheable across threshold changes. ``z`` is the
     3x3-averaged density excess over the median background in units of its own local MAD σ;
     ``texture`` the wide-window σ of the density."""
-    shape = img.shape[:2]
     # Size is film footprint at _IR_DETECT_REF; the windows follow the plane (see _ir_win).
-    base_size = max(1.0, float(dust_size)) * film_scale(shape)
-    v_win = int(max(3, base_size * 3.0)) * 2 + 1
-    # Median: the level of the film around a defect narrower than half the window. Opening:
-    # identity on the soft ramp of a tonal edge and on anything wider than a speck, both of
-    # which the median alone calls dense. Whichever is higher is the background.
-    disk = negpy_core.ellipse_kernel((2 * int(round(base_size)) + 1,) * 2)
-    constants = (_PROXY_MIN_SPREAD, _DETECT_AVG_PX, _DETECT_MAD_GAIN, _DETECT_SIGMA_MIN)
-    return negpy_core.dust_stats(_density(img), v_win, _texture_win(shape, dust_size), disk, constants)
+    return _dust_stats_px(_density(img), max(1.0, float(dust_size)) * film_scale(img.shape[:2]))
 
 
 def detect_bar(slider: float) -> float:
@@ -272,6 +265,34 @@ def detect_bar(slider: float) -> float:
         return _DETECT_Z_LOOSE + (_DETECT_Z_DEFAULT - _DETECT_Z_LOOSE) * s / _DETECT_DEFAULT_POS
     t = (s - _DETECT_DEFAULT_POS) / (1.0 - _DETECT_DEFAULT_POS)
     return _DETECT_Z_DEFAULT * (_DETECT_Z_TIGHT / _DETECT_Z_DEFAULT) ** t
+
+
+def _detect_from_stats(
+    stats: Tuple[np.ndarray, ...],
+    hi: float,
+    hi_hair: float,
+    base_size: float,
+    scale: float,
+    *,
+    texture: bool = True,
+    proxy_min: float = _DETECT_PROXY_MIN,
+) -> Tuple[Optional[np.ndarray], Optional[np.ndarray]]:
+    """The detector on its stats planes, with the largest defect and the film scale in plane px.
+    ``texture=False`` turns both texture ramps off."""
+    lo = max(_DETECT_Z_GROW, min(hi, hi_hair) * _DETECT_Z_GROW_FRAC)
+    reach = int(round(_DETECT_GROW_REACH * base_size))
+    disk = negpy_core.ellipse_kernel((2 * reach + 1,) * 2)
+    planes = tuple(np.ascontiguousarray(a, dtype=np.float32) for a in stats[:4])
+    return negpy_core.detect_luma_score(
+        planes,
+        (hi, hi_hair, lo),
+        disk,
+        (proxy_min, _DETECT_TEXTURE_KNEE, _DETECT_TEXTURE_GAIN if texture else 0.0),
+        (_HAIR_MIN_AREA, _HAIR_MIN_ELONG),
+        (_DETECT_HAIR_TEXTURE_KNEE, _DETECT_HAIR_TEXTURE_GAIN if texture else 0.0, _DETECT_HAIR_FILL_GAIN),
+        _texture_win(base_size),
+        (_DETECT_PAD_PX * scale, _IR_SCORE_FLOOR),
+    )
 
 
 def detect_luma_score(
@@ -286,24 +307,10 @@ def detect_luma_score(
     ``hair_threshold``'s (default: the same), each raised by its own texture ramp."""
     if stats is None:
         stats = compute_dust_stats(img, dust_size)
-    proxy, background, z, texture = stats[:4]
     hi = detect_bar(dust_threshold)
     hi_hair = hi if hair_threshold is None else detect_bar(hair_threshold)
-    scale = film_scale(proxy.shape)
-    lo = max(_DETECT_Z_GROW, min(hi, hi_hair) * _DETECT_Z_GROW_FRAC)
-    reach = int(round(_DETECT_GROW_REACH * max(1, dust_size) * scale))
-    disk = negpy_core.ellipse_kernel((2 * reach + 1,) * 2)
-    planes = tuple(np.ascontiguousarray(a, dtype=np.float32) for a in (proxy, background, z, texture))
-    return negpy_core.detect_luma_score(
-        planes,
-        (hi, hi_hair, lo),
-        disk,
-        (_DETECT_PROXY_MIN, _DETECT_TEXTURE_KNEE, _DETECT_TEXTURE_GAIN),
-        (_HAIR_MIN_AREA, _HAIR_MIN_ELONG),
-        (_DETECT_HAIR_TEXTURE_KNEE, _DETECT_HAIR_TEXTURE_GAIN, _DETECT_HAIR_FILL_GAIN),
-        _texture_win(proxy.shape, dust_size),
-        (_DETECT_PAD_PX * scale, _IR_SCORE_FLOOR),
-    )
+    scale = film_scale(stats[0].shape)
+    return _detect_from_stats(stats, hi, hi_hair, max(1.0, float(dust_size)) * scale, scale)
 
 
 def exclusion_cover(strokes: List[Tuple], shape: Tuple[int, int]) -> np.ndarray:
@@ -316,7 +323,7 @@ def exclusion_cover(strokes: List[Tuple], shape: Tuple[int, int]) -> np.ndarray:
     bands = []
     for points, size in strokes:
         radius = max(1, int(round(float(size) * scale * 0.5)))
-        chain = [(float(p[0]) * w, float(p[1]) * h) for p in points]
+        chain = [(float(p[0]) * max(w - 1, 1), float(p[1]) * max(h - 1, 1)) for p in points]
         if len(chain) >= 3:
             chain = smooth_polyline(chain, closed=False)
         pts = np.ascontiguousarray(np.round(np.array(chain, dtype=np.float32)).astype(np.int32))
@@ -339,8 +346,7 @@ def drop_exclusions(
     ref = score if score is not None else hair_mask
     cover = exclusion_cover(strokes, ref.shape[:2])  # type: ignore[union-attr]
     if score is not None:
-        # Feather the rim, as the manual heal does its own: the score is a ramp, and cutting
-        # one at the brush edge prints the edge as a step.
+        # Feather the rim: the score is a ramp, and cutting one at the brush edge prints a step.
         score = np.array(score, dtype=np.float32)
         if not negpy_core.release_score(score, cover, _MANUAL_RIM_PX):
             score = None
@@ -360,34 +366,31 @@ def exclusion_token(retouch) -> str:
     return "|ex" + hashlib.sha1(repr(retouch.dust_exclusion_strokes).encode()).hexdigest()[:12]
 
 
-def strokes_to_score(
-    img: ImageBuffer,
-    strokes: List[Tuple],
-    legacy_spots: List[Tuple[float, float, float]],
-) -> Optional[np.ndarray]:
-    """Painted heal/scratch strokes → a defect score for the shared repair.
+def is_search_stroke(stroke: Tuple) -> bool:
+    """A painted heal stroke without the HEAL_REBUILD mark. A click rebuilds its spot either way."""
+    return len(stroke) < 5 and len(stroke[0]) > 1
 
-    The capsule a stroke paints is a **search area**, not a stamp: inside it, a pixel is
-    repaired by how far it stands out from the film around it (a two-sided local z-score
-    on density), so clean grain under a generous brush comes back untouched and only the
-    defect is rewritten. Two-sided because dust is a bright outlier in density while a
-    scratch, having lost emulsion, is a dark one — the direction a bright-only gate could
-    never repair.
 
-    Strokes carry raw-frame normalized coordinates, so this runs before geometry and needs
-    no mapping. Returns ``None`` when no stroke found anything worth repairing.
-    """
+def paint_to_score(
+    plane: ImageBuffer,
+    strokes: Iterable[Tuple],
+    averaged: Optional[ImageBuffer] = None,
+) -> Tuple[Optional[np.ndarray], Optional[np.ndarray]]:
+    """Search strokes on the detection plane → ``(score, hair_mask)`` at its shape, each
+    None when empty. The scratch pass reads ``averaged``, the same frame without the min-pooling,
+    which erases a thin bright mark. A stroke that finds nothing changes nothing. Points
+    scale by the full size, not size - 1: the edits that hold these strokes were painted so."""
     entries: List[Tuple[List, float]] = [(list(s[0]), float(s[1])) for s in strokes]
-    entries += [([[nx, ny]], float(size)) for nx, ny, size in legacy_spots]
     if not entries:
-        return None
+        return None, None
 
-    h, w = img.shape[:2]
+    h, w = plane.shape[:2]
     score = np.ones((h, w), dtype=np.float32)
-    # Brush size is a DIAMETER at HEAL_SIZE_REF scale, so the painted footprint matches the
-    # cursor at any render resolution (overlay._brush_screen_radius draws size/(2*REF)).
+    hair = np.zeros((h, w), dtype=np.uint8)
+    # Brush size is a diameter at HEAL_SIZE_REF, so the footprint matches the cursor at any
+    # resolution (overlay._brush_screen_radius draws size/(2*REF)).
     scale = max(w, h) / HEAL_SIZE_REF
-    touched = False
+    film = film_scale((h, w))
 
     for points, size in entries:
         radius = max(1.0, size * scale * 0.5)
@@ -396,8 +399,8 @@ def strokes_to_score(
             chain = smooth_polyline(chain, closed=False)
         pts = np.array(chain, dtype=np.float32)
 
-        win = int(max(3.0, radius * _MANUAL_WIN_FACTOR)) * 2 + 1
-        pad = int(radius) + win
+        base = max(1.0, min(2.0 * radius, _PAINT_SIZE_MAX * film))
+        pad = int(radius) + _texture_win(base) // 2 + 1
         x0 = max(0, int(pts[:, 0].min()) - pad)
         y0 = max(0, int(pts[:, 1].min()) - pad)
         x1 = min(w, int(pts[:, 0].max()) + pad + 1)
@@ -406,27 +409,36 @@ def strokes_to_score(
             continue
 
         local = np.ascontiguousarray(np.round(pts - (x0, y0)).astype(np.int32))
-        brush = (max(1, int(round(radius))), max(1, int(round(2.0 * radius))))
-        # Inside the brush a pixel repairs by how far it stands out from the film around it:
-        # MAD about zero over the whole crop, so the defect stays a minority in its own noise
-        # estimate, then hysteresis from the core, because grain is isolated and never joins.
-        constants = (
-            win,
-            _MANUAL_Z_MIN,
-            _MANUAL_Z_HI,
-            _MANUAL_Z_GROW,
-            _MANUAL_Z_GROW_FRAC,
-            _DETECT_PAD_PX * film_scale((h, w)),
-            _IR_SCORE_FLOOR,
-            _MANUAL_RIM_PX,
-        )
-        region = negpy_core.heal_region(_density(img[y0:y1, x0:x1]), local, brush, constants)
-        if region is None:
+        r = max(1, int(round(radius)))
+        cover = negpy_core.stroke_cover((y1 - y0, x1 - x0), [(local, r, max(1, int(round(2.0 * radius))))])
+        if not cover.any():
             continue
-        np.minimum(score[y0:y1, x0:x1], region, out=score[y0:y1, x0:x1])
-        touched = True
 
-    return score if touched else None
+        thin = plane if averaged is None else averaged
+        dust = np.ascontiguousarray(_density(plane[y0:y1, x0:x1]), dtype=np.float32)
+        scratch = np.ascontiguousarray(-_density(thin[y0:y1, x0:x1]), dtype=np.float32)
+        marks = np.zeros(cover.shape, dtype=bool)
+        for side in (dust, scratch):
+            s, hm = _detect_from_stats(_dust_stats_px(side, base), _PAINT_Z, _PAINT_Z, base, film, texture=False, proxy_min=-1.0)
+            if s is not None:
+                marks |= s <= _IR_SCORE_FLOOR + 1e-6
+            if hm is not None:
+                marks |= hm > 0
+        # Shape is read after the cut: the span of a long mark under a small brush is a speck.
+        marks &= cover > 0
+        compact, hm = split_hairs(marks.astype(np.uint8))
+        # Feather the rim inside the footprint: a mark that crosses it must not repair to a step.
+        rim = np.clip(negpy_core.distance_transform(cover, 2, 3) / _MANUAL_RIM_PX, 0.0, 1.0)
+        # The inpaint dilates its mask, so a hair stops short of the rim.
+        hairs = (hm > 0) & (rim >= 1.0) if hm is not None else np.zeros(cover.shape, dtype=bool)
+        if not compact.any() and not hairs.any():
+            continue
+        if compact.any():
+            found = (1.0 - rim * (1.0 - _mask_to_score(compact, _DETECT_PAD_PX * film))).astype(np.float32)
+            np.minimum(score[y0:y1, x0:x1], found, out=score[y0:y1, x0:x1])
+        hair[y0:y1, x0:x1][hairs] = 1
+
+    return (score if (score < 1.0).any() else None), (hair if hair.any() else None)
 
 
 def manual_bake_token(retouch) -> str:
@@ -492,7 +504,8 @@ def trace_scratch(img: ImageBuffer, nx: float, ny: float, threshold: float = 0.5
     on. ``width`` is for the on-screen guide; the repair re-grows the band itself.
     """
     h, w = img.shape[:2]
-    cx, cy = float(nx) * w, float(ny) * h
+    w1, h1 = max(w - 1, 1), max(h - 1, 1)
+    cx, cy = float(nx) * w1, float(ny) * h1
     bar = scratch_detect_bar(threshold)
     y0 = max(0, int(cy) - _SCRATCH_SEARCH_ROWS)
     y1 = min(h, int(cy) + _SCRATCH_SEARCH_ROWS)
@@ -528,15 +541,14 @@ def trace_scratch(img: ImageBuffer, nx: float, ny: float, threshold: float = 0.5
     # For the guide only: the repair grows its own band per column.
     grown = _grow_band(_shear_rows(z, slope, cx, w), row - z0, cols, max_half, float(np.sign(along.mean()) or 1.0), bar)
     width = float(np.clip(2.0 * float(np.median(grown.sum(axis=0))) / max(scale, 1e-6), _SCRATCH_WIDTH_MIN, _SCRATCH_WIDTH_MAX))
-    return (x0 / w, (row + slope * (x0 - cx)) / h, x1 / w, (row + slope * (x1 - cx)) / h, width)
+    return (x0 / w1, (row + slope * (x0 - cx)) / h1, x1 / w1, (row + slope * (x1 - cx)) / h1, width)
 
 
 def _grow_band(sheared: np.ndarray, row: int, xs: np.ndarray, max_half: int, sign: float, bar: float) -> np.ndarray:
     """Per-column extent of the scratch either side of the line, by hysteresis on the ridge.
 
-    The rule the brush already uses: grow outward from the centre while the response holds,
-    stop where it breaks. On the normalized response, so it follows a scratch of any width
-    without a pixel measurement that would disagree with itself between preview and export.
+    Grow outward from the center while the response holds, and stop where it breaks. On the
+    normalized response, this follows a scratch of any width across preview and export.
     """
     h = sheared.shape[0]
     band = np.zeros((2 * max_half + 1, xs.size), dtype=bool)
@@ -558,20 +570,20 @@ def lines_to_score(img: ImageBuffer, lines: List[Tuple], threshold: float = 0.5)
     """Traced scratch lines → a defect score for the shared repair.
 
     The line says where to look; presence and width are re-measured here, so stretches that
-    carry no scratch are left alone. Same contract as a painted stroke: the geometry is a
-    search area, the evidence decides.
+    carry no scratch stay untouched.
     """
     if not lines:
         return None
     h, w = img.shape[:2]
+    w1, h1 = max(w - 1, 1), max(h - 1, 1)
     bar = scratch_detect_bar(threshold)
     scale = film_scale((h, w))
     mask = np.zeros((h, w), dtype=np.uint8)
     touched = False
 
     for nx0, ny0, nx1, ny1, width in lines:
-        x0, x1 = float(nx0) * w, float(nx1) * w
-        y0, y1 = float(ny0) * h, float(ny1) * h
+        x0, x1 = float(nx0) * w1, float(nx1) * w1
+        y0, y1 = float(ny0) * h1, float(ny1) * h1
         if abs(x1 - x0) < 1.0:
             continue
         slope = (y1 - y0) / (x1 - x0)
@@ -675,6 +687,36 @@ def _erode_resize_bounded(plane: np.ndarray, dims: Tuple[int, int], kernel: np.n
     return output
 
 
+def _pool_size(long_edge: int, target_long_edge: int) -> int:
+    return max(1, int(round(long_edge / target_long_edge)) | 1)
+
+
+def preview_planes(rgb: np.ndarray, dims: Tuple[int, int]) -> Optional[Tuple[np.ndarray, np.ndarray]]:
+    """``(resize_area(x, dims), downsample_ir(x, dims=dims))`` of ``x = uint16_to_float32(rgb)``,
+    the same arrays, without making ``x``. None for another kind of image or where an axis grows:
+    the caller then takes those steps."""
+    if rgb.dtype != np.uint16 or rgb.ndim != 3 or rgb.shape[2] != 3:
+        return None
+    return preview_planes_of_rows([np.ascontiguousarray(rgb)], rgb.shape[:2], dims)
+
+
+def preview_planes_of_rows(
+    blocks: Iterable[np.ndarray], shape: Tuple[int, int], dims: Tuple[int, int]
+) -> Optional[Tuple[np.ndarray, np.ndarray]]:
+    """``preview_planes`` of an image of ``shape`` from its rows: float32 blocks without NaN, in
+    order, or one whole uint16 image. Nothing is read from ``blocks`` when the result is None."""
+    h, w = shape
+    if not (0 < dims[0] <= w and 0 < dims[1] <= h):
+        return None
+    k = _pool_size(max(h, w), max(dims))
+    by_blocks = k > 1 and h * w * 3 * 4 > _IR_DOWNSAMPLE_WORK_BYTES  # downsample_ir's float32 test
+    planes = negpy_core.PreviewPlanes((w, h), dims, k, by_blocks)
+    for block in blocks:
+        planes.add(block)
+    area, low = planes.finish()
+    return area, low
+
+
 def downsample_ir(plane: np.ndarray, target_long_edge: int, dims: Optional[Tuple[int, int]] = None) -> np.ndarray:
     """Min-preserving IR downsample to ``target_long_edge`` (no-op if already smaller).
     ``dims`` (w, h) overrides the computed target for callers that must land on an
@@ -701,7 +743,7 @@ def downsample_ir(plane: np.ndarray, target_long_edge: int, dims: Optional[Tuple
     if plane.ndim == 3 and plane.shape[2] == 1:
         plane = plane[:, :, 0]
     # Erode by the resample footprint: a 1.25x downsample must not fatten by a 4.5x kernel.
-    k = max(1, int(round(long_edge / max(dims))) | 1)
+    k = _pool_size(long_edge, max(dims))
     if k > 1:
         kernel = negpy_core.ellipse_kernel((k, k))
         if plane.nbytes > _IR_DOWNSAMPLE_WORK_BYTES:
@@ -727,13 +769,18 @@ def ir_detect_cutoff(slider: float, attenuation: bool) -> float:
     return (0.85 - 0.40 * s) if attenuation else (0.95 - 0.20 * s)
 
 
-def ir_defect_score(ratio: np.ndarray, cutoff: float) -> np.ndarray:
-    """Continuous defect score in ``[_IR_SCORE_FLOOR, 1]``: 1 = clean film, floor
-    at/below ``cutoff`` (from ir_detect_cutoff). The 3×3 erode bleeds a defect's score
-    one pixel outward, covering sub-pixel hairs and the min-pool skirt. 3×3 at any detection
-    scale: a sampling allowance, not a film footprint — widening it with the plane re-fattens
-    the mask the finer detection just tightened."""
-    span = max(_IR_GAIN_IDENTITY - cutoff, 1e-4)
+def ir_attenuation_onset(slider: float) -> float:
+    """UI IR Threshold → the ratio below which IR repair starts: attenuation gain, score ramp
+    and overlay. Higher slider = lower onset, so shallow dips stay untouched."""
+    return _IR_GAIN_IDENTITY - _IR_ONSET_REACH * float(np.clip(slider, 0.0, 1.0))
+
+
+def ir_defect_score(ratio: np.ndarray, cutoff: float, onset: float = _IR_GAIN_IDENTITY) -> np.ndarray:
+    """Continuous defect score in ``[_IR_SCORE_FLOOR, 1]``: 1 = clean film at/above ``onset``,
+    floor at/below ``cutoff`` (from ir_detect_cutoff). The 3×3 erode bleeds a defect's score
+    one pixel outward, over sub-pixel hairs and the min-pool skirt. It is a sampling allowance,
+    so it stays 3×3 at any detection scale."""
+    span = max(onset - cutoff, 1e-4)
     constants = (cutoff, span, 1.0 - _IR_SCORE_FLOOR, _IR_SCORE_FLOOR)
     return negpy_core.ir_defect_score(np.ascontiguousarray(ratio, dtype=np.float32), constants)
 
@@ -760,13 +807,12 @@ def apply_score_repair(
     score is upsampled; the fill convolutions rerun at the buffer's own resolution with
     rescaled supports — filled pixels are never upsampled.
 
-    One repair for every defect source: an IR score, a luma-detected speck or a painted
-    stroke all arrive here as a score map. ``floor`` keeps the original-floor rule, which
-    only holds where the defect is known to be dark in transmittance (dust). A painted
-    stroke turns it off: a scratch has lost emulsion and reads *brighter* than the film
-    around it, so its repair has to be free to darken. ``long_edge`` overrides the film
-    footprint the support ladder is derived from, so repairing a crop picks the same
-    supports as the whole frame would (see ``repair_components``).
+    One repair for every score-based defect source: an IR score, a luma-detected speck or a
+    traced scratch line all arrive here as a score map. ``floor`` keeps the original-floor rule,
+    which only holds where the defect is dark in transmittance (dust). A scratch line turns it
+    off: lost emulsion reads brighter than the surrounding film, so its repair must darken.
+    ``long_edge`` overrides the film footprint the support ladder derives from, so repairing a
+    crop picks the same supports as the whole frame (see ``repair_components``).
     """
     h, w = img.shape[:2]
     src = np.ascontiguousarray(img, dtype=np.float32)
@@ -795,24 +841,11 @@ def repair_components(
     *,
     floor: bool = True,
     factor: Optional[float] = None,
-    base_out: Optional[np.ndarray] = None,
-    dirty: Optional[np.ndarray] = None,
 ) -> ImageBuffer:
     """``apply_score_repair`` per defect, each in its own padded crop.
 
-    The fill is four convolutions over whatever buffer it is handed. That is right for an
-    IR score, where defects are spread over the frame, and wasteful for the handful of
-    painted strokes or detected specks this serves — at export resolution it would filter
-    a hundred megapixels to repair a dozen. The support ladder and the mask's upsample
-    factor still come from the whole frame, so a crop repairs exactly as it would there.
-
-    ``base_out``/``dirty`` support an incremental re-bake, for a session that adds one
-    stroke at a time: with both given, a component that contains no ``dirty`` pixel is
-    copied from ``base_out`` unchanged rather than re-filled, since neither its score nor
-    its source pixels moved since that buffer was made. ``dirty=None`` (every caller but
-    the painted-strokes bake) fills every component, matching the non-incremental result
-    exactly — the manual-bake caller reads ``base_out`` itself when nothing is dirty at
-    all, so an all-False mask never has to be passed in here.
+    The support ladder and upsample factor come from the whole frame, so each crop repairs
+    identically to the full frame.
     """
     h, w = img.shape[:2]
     if score_det.shape[:2] == (h, w):
@@ -821,17 +854,12 @@ def repair_components(
     else:
         factor = max(h / score_det.shape[0], w / score_det.shape[1])
         score = negpy_core.resize_linear(np.ascontiguousarray(score_det, dtype=np.float32), (w, h))
-        if dirty is not None and dirty.shape[:2] != (h, w):
-            dirty = negpy_core.resize_nearest(dirty.astype(np.uint8), (w, h)) > 0
     src = np.ascontiguousarray(img, dtype=np.float32)
-    out = np.ascontiguousarray(base_out, dtype=np.float32).copy() if base_out is not None else src.copy()
+    out = src.copy()
     supports = _fill_supports(max(h, w), factor)
     constants = (_IR_SCORE_FLOOR, _IR_FILL_TAU, _IR_WRITE_HI, _IR_WRITE_HI - _IR_WRITE_LO)
-    # Past the cap, cropping costs more than the whole-frame convolutions it avoids. The pad is
-    # the coarsest support's reach, so every crop holds the clean film the fill averages.
-    dirty_mask = None if dirty is None else np.ascontiguousarray(dirty, dtype=bool)
     args = (list(supports), bool(floor), max(1.0, factor), constants, max(supports), _REPAIR_MAX_COMPONENTS)
-    if not negpy_core.repair_components(src, score, out, *args, dirty_mask):
+    if not negpy_core.repair_components(src, score, out, *args):
         return img
     return ensure_image(out)
 
@@ -923,10 +951,17 @@ def _ir_normalize_ratio(ratio: np.ndarray, live: np.ndarray) -> np.ndarray:
     return ratio
 
 
-def ir_ratio_and_gain(ir_det: np.ndarray, img_det: np.ndarray) -> Tuple[np.ndarray, np.ndarray, bool, Tuple[float, ...]]:
-    """Detection-scale ``(ratio, gain HxWx3, degenerate, gammas)`` for IR-division
-    attenuation: semi-transparent dust recovered by ``RGB / ratio^γ``, γ per channel from
-    ``_fit_refraction_gammas``. ``degenerate`` = IR carrying image content
+def ir_ratio_and_gain(
+    ir_det: np.ndarray, img_det: np.ndarray, onset: float = _IR_GAIN_IDENTITY
+) -> Tuple[np.ndarray, np.ndarray, bool, Tuple[float, ...]]:
+    """Detection-scale ``(ratio, gain HxWx3, degenerate, gammas)``: ``ir_ratio`` then ``ir_gain``."""
+    ratio, img_det, degenerate, gammas = ir_ratio(ir_det, img_det)
+    return ratio, ir_gain(ratio, img_det, gammas, onset), degenerate, gammas
+
+
+def ir_ratio(ir_det: np.ndarray, img_det: np.ndarray) -> Tuple[np.ndarray, np.ndarray, bool, Tuple[float, ...]]:
+    """Detection-scale ``(ratio, img_det, degenerate, gammas)``, independent of the IR sliders.
+    γ per channel from ``_fit_refraction_gammas``. ``degenerate`` = IR carrying image content
     (B&W/Kodachrome) → caller skips the whole IR bake."""
     plane = ir_det[:, :, 0] if ir_det.ndim == 3 else ir_det
     # No film under the head is not a defect. Left as a dip, the holder margin scores as one
@@ -948,13 +983,16 @@ def ir_ratio_and_gain(ir_det: np.ndarray, img_det: np.ndarray) -> Tuple[np.ndarr
     ratio = _ir_normalize_ratio(ratio, live)
 
     gammas = _fit_refraction_gammas(ratio, vis_log, img_det)
+    return ratio, img_det, degenerate, gammas
+
+
+def ir_gain(ratio: np.ndarray, img_det: np.ndarray, gammas: Tuple[float, ...], onset: float = _IR_GAIN_IDENTITY) -> np.ndarray:
+    """IR-division attenuation gain HxWx3: semi-transparent dust recovered by
+    ``RGB / (ratio / onset)^γ``; identity at/above ``onset``."""
     # Never lift a pixel past its own local clean base (see _IR_CAP_WIN). Floored at 1, so
     # the cap only holds the bake back and never darkens a pixel.
     clean = _ir_clean_base(img_det, ratio)
-    gain = negpy_core.ir_gain(
-        ratio, img_det, np.ascontiguousarray(clean, dtype=np.float32), list(gammas), (_IR_GAIN_IDENTITY, _IR_GAIN_CLAMP)
-    )
-    return ratio, gain, degenerate, gammas
+    return negpy_core.ir_gain(ratio, img_det, np.ascontiguousarray(clean, dtype=np.float32), list(gammas), (onset, _IR_GAIN_CLAMP))
 
 
 def apply_ir_attenuation(img: ImageBuffer, gain_det: np.ndarray) -> ImageBuffer:
@@ -1024,7 +1062,7 @@ def apply_hair_inpaint(
     )
     # Navier-Stokes propagates a smooth field, so the fill lands grainless. See
     # apply_score_repair, which fills the same kind of hole by a different route.
-    negpy_core.add_clean_grain(out, np.ascontiguousarray(src, dtype=np.float32), m == 0, max(1.0, factor))
+    negpy_core.add_clean_grain(out, src, m == 0, max(1.0, factor))
     return out
 
 

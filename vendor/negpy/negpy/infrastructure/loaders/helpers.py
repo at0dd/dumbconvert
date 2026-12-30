@@ -1,3 +1,5 @@
+from negpy.kernel.system.i18n import tr
+import functools
 import os
 import io
 from concurrent.futures import ThreadPoolExecutor
@@ -12,7 +14,10 @@ from PIL import Image, ImageCms
 from negpy.domain.models import ColorSpace
 from negpy.features.process.capture_color import is_source_profile
 from negpy.features.process.models import DemosaicMode
+from negpy.infrastructure.loaders.ahd import NEGPY_ALGORITHM, half_samples, postprocess
+from negpy.infrastructure.loaders.negpy_demosaic import supports as negpy_demosaic_supports
 from negpy.infrastructure.loaders.constants import SUPPORTED_RAW_EXTENSIONS
+from negpy.infrastructure.loaders.xtrans import xtrans_third
 from negpy.kernel.image.logic import apply_exif_orientation, ensure_rgb, uint16_to_float32
 from negpy.kernel.system.config import APP_CONFIG
 from negpy.kernel.system.logging import get_logger
@@ -439,7 +444,7 @@ def dng_bounded_preview(
             white = _dng_rgb_values(_dng_tag_floats(tag("WhiteLevel")), dtype_max)
             neutral = _dng_tag_floats(pages[0].tags.get("AsShotNeutral"))
             wb = np.ones((1, 1, 3), dtype=np.float32)
-            if neutral.size >= 3 and np.all(neutral[:3] > 0):
+            if neutral.size >= 3 and np.all(neutral[:3] > 0) and not is_scanned_dng(file_path):
                 wb[0, 0] = (neutral[1] / neutral[0], 1.0, neutral[1] / neutral[2])
             linearization_tag = tag("LinearizationTable")
             linearization = np.asarray(linearization_tag.value, dtype=np.float32) if linearization_tag is not None else None
@@ -663,12 +668,33 @@ class NonStandardFileWrapper:
         # If set, `sizes` reports this (h, w) for full image; else derived from `data` shape.
         self._full_output_hw: Optional[Tuple[int, int]] = full_output_hw
         # As-shot (R, G, B) white balance gains, applied by postprocess() when the caller asks
-        # for camera WB. None means the source has no WB to offer, as with NegPy's own scanner
-        # DNGs, which are always neutral. postprocess() then leaves the data untouched.
+        # for camera WB and read through camera_whitebalance like a camera's. None means the source
+        # has no WB to offer, as with NegPy's own scanner DNGs, which are always neutral.
         self.wb_gains: Optional[Tuple[float, float, float]] = wb_gains
-        # A Positive source decoded in its own primaries carries them here (source_cam_xyz), read
-        # by camera_xyz_matrix like a camera's. None for every other source.
+        # XYZ->camera, read by camera_xyz_matrix like a camera's: a Positive source's own primaries
+        # (source_cam_xyz), or the ColorMatrix of a LinearRaw camera DNG libraw cannot unpack.
         self.rgb_xyz_matrix: Optional[Sequence] = None
+
+    @property
+    def camera_whitebalance(self) -> list:
+        """`wb_gains` in libraw's [R, G, B, G2] form, libraw's [0, 1, 0, 0] when there are none."""
+        if self.wb_gains is None:
+            return [0.0, 1.0, 0.0, 0.0]
+        r, g, b = self.wb_gains
+        return [r, g, b, 0.0]
+
+    def _decode_gains(self, kwargs: dict) -> Optional[Tuple[float, float, float]]:
+        """The gains a postprocess call asks for, as libraw resolves them: `user_wb` wins over
+        `use_camera_wb`. None when the decode stays neutral."""
+        user_wb = kwargs.get("user_wb")
+        if user_wb is not None:
+            r, g, b = (float(v) for v in user_wb[:3])
+            gains = (r / g, 1.0, b / g) if g > 0 else (1.0, 1.0, 1.0)
+        elif kwargs.get("use_camera_wb") and self.wb_gains is not None:
+            gains = self.wb_gains
+        else:
+            return None
+        return None if gains == (1.0, 1.0, 1.0) else gains
 
     @property
     def data(self) -> np.ndarray:
@@ -697,34 +723,22 @@ class NonStandardFileWrapper:
         bps = kwargs.get("output_bps", 8)
         half_size = kwargs.get("half_size", False)
         gamma = kwargs.get("gamma")
-        camera_wb = kwargs.get("use_camera_wb") and self.wb_gains is not None
+        gains = self._decode_gains(kwargs)
         linear16 = bps == 16 and gamma is not None and tuple(gamma) == (1, 1)
-        if self._source_u16 is not None and linear16 and not camera_wb:
+        if self._source_u16 is not None and linear16 and gains is None:
             return np.ascontiguousarray(self._source_u16[::2, ::2] if half_size else self._source_u16)
         data = self.data
         if half_size:
             data = data[::2, ::2]
         if linear16:
             # Float32 in [0, 1], LibRaw's u16 ceiling, so float sources keep their precision. Always a new array.
-            gains = [self.wb_gains[0], 1.0, self.wb_gains[2]] if camera_wb and self.wb_gains is not None else None
             # A clamp keeps NaN, and NaN in the source poisons the bounds percentiles.
             data = negpy_core.nan_to_num(np.ascontiguousarray(data), 0.0, 1.0, 0.0)
-            return negpy_core.scale_clip_unit(data, gains) if gains is not None else negpy_core.clip01(data)
+            return negpy_core.scale_clip_unit(data, [gains[0], 1.0, gains[2]]) if gains is not None else negpy_core.clip01(data)
 
-        if kwargs.get("use_camera_wb") and self.wb_gains is not None:
-            r, g, b = self.wb_gains
-            data = data.astype(np.float32, copy=True)
-            data[..., 0] *= r
-            data[..., 2] *= b
-            data = np.clip(data, 0.0, 1.0)
-
-        if gamma is None or tuple(gamma) != (1, 1):
-            # LibRaw's default BT.709 display gamma, or linear thumbnails go near-black.
-            data = np.where(data < 0.018, data * 4.5, 1.099 * np.power(np.maximum(data, 0.0), 1.0 / 2.222) - 0.099)
-
-        if bps == 16:
-            return (data * 65535.0).astype(np.uint16)
-        return (data * 255.0).astype(np.uint8)
+        # LibRaw's default BT.709 display gamma, or linear thumbnails go near-black.
+        display_gamma = gamma is None or tuple(gamma) != (1, 1)
+        return negpy_core.display_decode(np.ascontiguousarray(data, dtype=np.float32), gains, display_gamma, 16 if bps == 16 else 8)
 
 
 _DEMOSAIC_ALGORITHMS: dict[str, Any] = {
@@ -739,18 +753,17 @@ _DEMOSAIC_ALGORITHMS: dict[str, Any] = {
 
 
 def supported_demosaic_modes() -> list:
-    """AUTO plus every algorithm this libraw build compiled in. The GPL demosaic packs
+    """AUTO, NegPy's own, and every algorithm this libraw build compiled in. The GPL demosaic packs
     (AMAZE, LMMSE, VCD) are absent from a permissive build and render as something else."""
-    return [DemosaicMode.AUTO] + [m for m, algo in _DEMOSAIC_ALGORITHMS.items() if algo.isSupported]
+    return [DemosaicMode.AUTO, DemosaicMode.NEGPY] + [m for m, algo in _DEMOSAIC_ALGORITHMS.items() if algo.isSupported]
 
 
 def resolve_demosaic(raw: Any, mode: str) -> tuple[Any, Optional[str]]:
-    """The rawpy algorithm to run, paired with a display label for what actually ran
+    """The rawpy algorithm to run, or NEGPY_ALGORITHM (`loaders/ahd.py` only), paired with a display label for what actually ran
     (None for a source with no CFA, where the mode is ignored).
 
-    On a 6x6 X-Trans CFA no algorithm reaches ahd_interpolate: LibRaw routes filters==9
-    to Markesteijn ahead of the quality dispatch, 3-pass above PPG and 1-pass at PPG or
-    below in the rawpy DemosaicAlgorithm quality ordering.
+    On a 6x6 X-Trans CFA LibRaw runs Linear and VNG as named, 1-pass Markesteijn for PPG and
+    3-pass Markesteijn for every algorithm above PPG in the rawpy DemosaicAlgorithm order.
     """
     if isinstance(raw, NonStandardFileWrapper):
         return rawpy.DemosaicAlgorithm.LINEAR, None
@@ -759,10 +772,12 @@ def resolve_demosaic(raw: Any, mode: str) -> tuple[Any, Optional[str]]:
         # A 2x2 CFA block is Bayer, 6x6 is X-Trans. Anything else (Stack: Linear DNG, Foveon,
         # sRAW) arrives de-mosaiced and only LINEAR is meaningful.
         if raw.raw_type == rawpy.RawType.Flat and raw.raw_pattern.shape[0] in (2, 6):
+            if DemosaicMode(mode) in (DemosaicMode.AUTO, DemosaicMode.NEGPY) and negpy_demosaic_supports(raw):
+                return NEGPY_ALGORITHM, "NegPy"
             chosen = _DEMOSAIC_ALGORITHMS.get(DemosaicMode(mode))
             if chosen is None or not chosen.isSupported:
                 chosen = rawpy.DemosaicAlgorithm.AHD
-            if raw.raw_pattern.shape[0] == 6:
+            if raw.raw_pattern.shape[0] == 6 and chosen.value >= rawpy.DemosaicAlgorithm.PPG.value:
                 label = "Markesteijn 3-pass" if chosen.value > rawpy.DemosaicAlgorithm.PPG.value else "Markesteijn 1-pass"
             else:
                 label = chosen.name
@@ -774,8 +789,8 @@ def resolve_demosaic(raw: Any, mode: str) -> tuple[Any, Optional[str]]:
 
 
 def get_best_demosaic_algorithm(raw: Any, mode: str = DemosaicMode.AUTO) -> Any:
-    """The user's `mode` where it is meaningful, else AHD for a mosaiced sensor and LINEAR
-    for anything that arrives de-mosaiced. A source with no CFA has nothing to interpolate,
+    """The user's `mode` where it is meaningful, else NegPy's demosaic for a mosaiced sensor (AHD
+    where it cannot run) and LINEAR for anything that arrives de-mosaiced. A source with no CFA has nothing to interpolate,
     so the mode is ignored there."""
     return resolve_demosaic(raw, mode)[0]
 
@@ -788,40 +803,36 @@ def is_xtrans(raw: Any) -> bool:
         return False
 
 
-_XYZ_RGB = np.array([[0.4124564, 0.3575761, 0.1804375], [0.2126729, 0.7151522, 0.0721750],
-                     [0.0193339, 0.1191920, 0.9503041]])
+def fast_postprocess(raw: Any, path: str, **kwargs: Any) -> np.ndarray:
+    """`raw.postprocess(**kwargs)` at a reduced size, for a decode that needs no fine detail: a
+    Bayer CFA bins 2x2 (`half_size`) and X-Trans bins 3x3 (`xtrans_third`), both with no demosaic.
+
+    half_size aliases the X-Trans CFA into a channel-ratio cast, and bounds metered on it carry that
+    cast into the export. Highlight reconstruction runs only in libraw, so there X-Trans decodes at full
+    size, with PPG: libraw's spelling of 1-pass Markesteijn.
+    The caller asks for a linear, sensor-native decode (`gamma=(1, 1)`, `ColorSpace.raw`) in 16 bits.
+    """
+    if isinstance(raw, NonStandardFileWrapper):
+        return raw.postprocess(**kwargs)
+    if not is_xtrans(raw):
+        return postprocess(raw, path, **kwargs, half_size=True)
+    if not kwargs.get("highlight_mode"):
+        wb = raw.camera_whitebalance if kwargs.get("use_camera_wb") else kwargs.get("user_wb")
+        binned = xtrans_third(raw, wb, kwargs.get("user_sat"))
+        if binned is not None:
+            return binned
+    return raw.postprocess(**{**kwargs, "demosaic_algorithm": rawpy.DemosaicAlgorithm.PPG})
 
 
-def libraw_rgb_cam(raw: Any) -> np.ndarray:
-    """LibRaw's camera-to-sRGB matrix (rgb_cam, which rawpy does not expose), derived from the
-    camera's XYZ matrix as LibRaw's cam_xyz_coeff does: rows normalised, then inverted. Identity,
-    LibRaw's own default, for a file with no matrix."""
-    try:
-        cam_xyz = np.asarray(raw.rgb_xyz_matrix, dtype=np.float64)[:3, :3]
-    except (AttributeError, ValueError, IndexError):
-        cam_xyz = None
-    if cam_xyz is None or not np.all(np.isfinite(cam_xyz)) or not np.any(cam_xyz):
-        return np.eye(3, dtype=np.float32)
-    cam_rgb = cam_xyz @ _XYZ_RGB
-    cam_rgb /= cam_rgb.sum(axis=1, keepdims=True)
-    return np.ascontiguousarray((cam_rgb @ np.linalg.inv(cam_rgb.T @ cam_rgb)).T, dtype=np.float32)
-
-
-def xtrans_pattern(raw: Any) -> np.ndarray:
-    """The 6x6 colour of each X-Trans site in the decoded frame (0 red, 1 green, 2 blue)."""
-    pat = np.asarray(raw.raw_colors_visible[:6, :6], dtype=np.uint8)
-    return np.ascontiguousarray(np.where(pat == 3, 1, pat).astype(np.uint8))
-
-
-def native_markesteijn_passes(raw: Any, algo: Any, highlight_mode: int) -> Optional[int]:
-    """1 or 3 when LibRaw would run Markesteijn on this mosaic and negpy_core can run it instead
-    (on every core, from LibRaw's linear decode); None to leave the demosaic to LibRaw. LibRaw
-    rebuilds blown highlights after its demosaic, so any highlight mode stays with LibRaw."""
-    if isinstance(raw, NonStandardFileWrapper) or not is_xtrans(raw) or highlight_mode != 0:
-        return None
-    if algo == rawpy.DemosaicAlgorithm.PPG:
-        return 1
-    return 3 if algo.value > rawpy.DemosaicAlgorithm.PPG.value else None
+def fast_neutral_samples(
+    raw: Any, path: str, window: Callable[[int, int], tuple[slice, slice]], user_sat: Optional[int]
+) -> Optional[np.ndarray]:
+    """The `window` of a `fast_postprocess` decode without white balance, decoding only those pixels and leaving
+    `raw` as it was. None where that is not possible, or not certain to give the same values."""
+    neutral = [1, 1, 1, 1]
+    if is_xtrans(raw):
+        return xtrans_third(raw, neutral, user_sat, window)
+    return half_samples(raw, path, window, user_wb=neutral, user_sat=user_sat)
 
 
 def camera_xyz_matrix(raw: Any) -> Optional[Sequence]:
@@ -845,15 +856,50 @@ def camera_xyz_matrix(raw: Any) -> Optional[Sequence]:
     return [[float(v) for v in row] for row in m[:3]]
 
 
-def camera_wb_multipliers(raw: Any) -> Optional[list]:
-    """The as-shot white balance as [R, G, B] multipliers, or None if absent.
+_CAMERA_EXPOSURE_TAGS = ("ExposureTime", "FNumber")
 
-    Needed only when a buffer is decoded WITHOUT white balance (Linear RAW): the camera
-    matrix is row-normalized, so it assumes a neutral camera signal, and an unbalanced
-    one renders with a heavy cast. Folding these back in reconstructs the balanced
-    signal the matrix expects. Serialized out of the rawpy object for the same
-    lifetime reason as camera_xyz_matrix.
-    """
+
+@functools.lru_cache(maxsize=4096)
+def _scanned_dng(file_path: str, mtime_ns: int, size: int) -> bool:
+    import tifffile
+
+    try:
+        with tifffile.TiffFile(file_path) as tif:
+            page0 = tif.pages[0]
+            main = next((p for p in (page0, *(page0.pages or [])) if int(getattr(p, "subfiletype", 0)) == 0), None)
+            if main is None or int(main.photometric) != _DNG_LINEAR_RAW:
+                return False
+            for page in (page0, main):
+                # TIFF/EP lets a camera write the exposure tags in the IFD itself, beside the EXIF IFD.
+                exif = page.tags.get("ExifTag")
+                exif_tags = exif.value if exif is not None and isinstance(exif.value, dict) else {}
+                if any(t in exif_tags or page.tags.get(t) is not None for t in _CAMERA_EXPOSURE_TAGS):
+                    return False
+            return True
+    except Exception:
+        return False
+
+
+def is_scanned_dng(file_path: str) -> bool:
+    """A DNG whose main image is LinearRaw and whose EXIF holds no exposure: a film scanner's
+    file, or an editor's rebuild of one. A camera's DNG keeps ExposureTime or FNumber, and so does
+    a LinearRaw one from DxO or Lightroom Enhance, because its pixels still need the as-shot decode."""
+    if not file_path or os.path.splitext(file_path)[1].lower() != ".dng":
+        return False
+    try:
+        st = os.stat(file_path)
+    except OSError:
+        return False
+    return _scanned_dng(file_path, st.st_mtime_ns, st.st_size)
+
+
+def camera_wb_multipliers(raw: Any, file_path: str = "") -> Optional[list]:
+    """The as-shot white balance as [R, G, B] multipliers, or None if absent. A scanner DNG has
+    none: the scanner balances its gains to its lamp. A decode without white balance (Linear RAW)
+    folds these back in, because the row-normalized camera matrix assumes a neutral camera signal.
+    Serialized out of the rawpy object for the same lifetime reason as camera_xyz_matrix."""
+    if is_scanned_dng(file_path):
+        return None
     try:
         wb = [float(v) for v in raw.camera_whitebalance[:3]]
     except Exception:
@@ -863,11 +909,14 @@ def camera_wb_multipliers(raw: Any) -> Optional[list]:
     return wb
 
 
-def decodes_camera_wb(raw: Any, wanted: bool) -> bool:
+def decodes_camera_wb(raw: Any, wanted: bool, file_path: str = "") -> bool:
     """Whether a decode that *wanted* the as-shot white balance gets it. A file with none
     (`camera_wb_multipliers`) decodes neutral, because libraw answers the request with its auto
-    white balance, a gray world per frame. A NonStandardFileWrapper applies only gains it holds."""
-    return wanted and (not isinstance(raw, rawpy.RawPy) or camera_wb_multipliers(raw) is not None)
+    white balance, a gray world per frame. A NonStandardFileWrapper applies only gains it holds, and a
+    scanner DNG never gets any, so a wrapper of one decodes neutral too."""
+    if is_scanned_dng(file_path):
+        return False
+    return wanted and (not isinstance(raw, rawpy.RawPy) or camera_wb_multipliers(raw, file_path) is not None)
 
 
 #: Nikon's High Efficiency (HE / HE*) raw on the Z 8 and Z 9 is intoPIX TicoRAW carrying a
@@ -904,7 +953,7 @@ def unsupported_raw_reason(file_path: str) -> Optional[str]:
                 with open(file_path, "rb") as f:
                     f.seek(int(offset))
                     if _TICORAW_MARKER in f.read(64):
-                        return (
+                        return tr(
                             "Nikon High Efficiency (HE) raw — NegPy cannot decode this format. "
                             "Re-shoot as Lossless Compressed, or convert to DNG."
                         )

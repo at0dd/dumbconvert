@@ -1,4 +1,5 @@
 import numpy as np
+import pytest
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
@@ -14,6 +15,7 @@ def test_large_preview_uses_memory_bounded_gpu_tiling() -> None:
         requires_tiling=MagicMock(return_value=True),
         process=MagicMock(return_value=(result, {"path": "tiled"})),
         process_to_texture=MagicMock(),
+        drop_held_meter=MagicMock(),
     )
     service.engine_gpu = gpu
     service.engine_cpu.process = MagicMock(side_effect=AssertionError("CPU fallback used"))
@@ -38,6 +40,7 @@ def test_gpu_failure_releases_partial_allocations_before_cpu_fallback() -> None:
         requires_tiling=MagicMock(return_value=False),
         process_to_texture=MagicMock(side_effect=RuntimeError("out of memory")),
         cleanup=MagicMock(),
+        drop_held_meter=MagicMock(),
     )
     service.engine_gpu = gpu
     service.engine_cpu.process = MagicMock(side_effect=lambda img, _settings, _source_hash, _context: img)
@@ -122,33 +125,42 @@ def test_image_service_jit_conversions() -> None:
     assert np.allclose(f32_res_u8, [[[0.0, 127 / 255, 1.0]]])
 
 
-def test_use_half_size_decode_rules(monkeypatch) -> None:
+@pytest.mark.parametrize("fast", [True, False])
+def test_only_a_fast_sensor_decode_goes_through_the_reduced_size_path(monkeypatch, fast: bool) -> None:
+    import rawpy
+
     import negpy.services.rendering.image_processor as ip
 
+    calls = []
+
     class _Raw:
-        pass
+        raw_type = rawpy.RawType.Flat
+        raw_pattern = np.zeros((2, 2), dtype=np.uint8)
+        white_level = 16383
+        camera_white_level_per_channel = None
+        black_level_per_channel = [0, 0, 0, 0]
 
-    monkeypatch.setattr(ip, "is_xtrans", lambda raw: False)
-    assert ip._use_half_size_decode(_Raw())
+        def __enter__(self):
+            return self
 
-    # X-Trans: half_size aliases the 6x6 CFA -> stay full-res.
-    monkeypatch.setattr(ip, "is_xtrans", lambda raw: True)
-    assert not ip._use_half_size_decode(_Raw())
+        def __exit__(self, *_args):
+            return None
 
-    monkeypatch.setattr(ip, "is_xtrans", lambda raw: False)
-    wrapper = object.__new__(ip.NonStandardFileWrapper)
-    assert not ip._use_half_size_decode(wrapper)
+        def postprocess(self, **kwargs):
+            calls.append(kwargs)
+            return np.zeros((8, 8, 3), dtype=np.uint16)
+
+    monkeypatch.setattr(ip.loader_factory, "get_loader", lambda *_a, **_k: (_Raw(), {}))
+    ip.ImageProcessor()._decode_sensor_rgb("/x.dng", linear_raw=True, fast=fast)
+    assert calls[0].get("half_size", False) is fast
 
 
-class _XTransRaw:
-    """A spy X-Trans decoder: records what postprocess was asked for."""
+class _WhiteRaw:
+    """A spy Bayer decoder: every photosite at the sensor ceiling, with a strong white balance."""
 
-    raw_type = None
-    raw_pattern = np.zeros((6, 6), dtype=np.uint8)
-    raw_colors_visible = np.array([[1, 1, 0, 1, 1, 2], [1, 1, 2, 1, 1, 0], [2, 0, 1, 0, 2, 1],
-                                   [1, 1, 2, 1, 1, 0], [1, 1, 0, 1, 1, 2], [0, 2, 1, 2, 0, 1]], dtype=np.uint8)
+    raw_pattern = np.array([[0, 1], [3, 2]], dtype=np.uint8)
     rgb_xyz_matrix = np.zeros((4, 3))
-    camera_whitebalance = (1.0, 1.0, 1.0, 1.0)
+    camera_whitebalance = (2.0, 1.0, 1.5, 1.0)
     white_level = 16383
     camera_white_level_per_channel = None
     black_level_per_channel = [0, 0, 0, 0]
@@ -167,117 +179,46 @@ class _XTransRaw:
 
     def postprocess(self, **kwargs):
         self.seen.update(kwargs)
-        return np.zeros((6, 6, 3), dtype=np.uint16)
+        # As LibRaw: Clip scales against the smallest multiplier and clips, any other mode against the widest.
+        gains = np.array(self.camera_whitebalance[:3] if kwargs["use_camera_wb"] else kwargs["user_wb"][:3])
+        gains = gains / (gains.max() if kwargs["highlight_mode"] else gains.min())
+        return np.broadcast_to((np.minimum(gains, 1.0) * 65535).astype(np.uint16), (6, 6, 3)).copy()
 
 
-def _decode_xtrans(fast: bool, highlight_mode: int = 0, demosaic: str = "auto"):
+@pytest.mark.parametrize("fast", [True, False])
+def test_white_balance_headroom_keeps_what_the_multipliers_lift_past_white(fast) -> None:
+    """A bright negative scan: red times its white balance passes the sensor ceiling. With headroom red
+    reads above 1.0 instead of clipping at it, the same in a reduced and a full decode; without, it stays
+    the Clip decode."""
     from unittest.mock import patch
 
     import negpy.services.rendering.image_processor as ip
-
-    raw, native = _XTransRaw(), []
-
-    def markesteijn(decoded, pattern, rgb_cam, passes):
-        native.append((pattern.copy(), rgb_cam.copy(), passes))
-        return decoded
-
-    with patch.object(ip, "loader_factory") as lf, patch.object(ip.negpy_core, "xtrans_markesteijn", markesteijn):
-        lf.get_loader.return_value = (raw, {})
-        ImageProcessor()._decode_sensor_rgb("/x.raf", linear_raw=True, fast=fast, highlight_mode=highlight_mode, demosaic=demosaic)
-    return raw.seen, native
-
-
-def test_a_fast_xtrans_decode_interpolates_linearly() -> None:
-    """A shrunk render takes LibRaw's linear demosaic and nothing more."""
-    import rawpy
-
-    seen, native = _decode_xtrans(fast=True)
-    assert seen["demosaic_algorithm"] == rawpy.DemosaicAlgorithm.LINEAR
-    assert "half_size" not in seen
-    assert native == []
-
-
-def test_a_full_xtrans_decode_runs_markesteijn_on_every_core() -> None:
-    """LibRaw decodes linearly, so every site keeps its own scaled value; negpy_core runs the
-    3-pass Markesteijn LibRaw would have run on one core."""
-    import rawpy
-
-    seen, native = _decode_xtrans(fast=False)
-    assert seen["demosaic_algorithm"] == rawpy.DemosaicAlgorithm.LINEAR
-    assert len(native) == 1
-    pattern, rgb_cam, passes = native[0]
-    assert passes == 3
-    assert np.array_equal(pattern, _XTransRaw.raw_colors_visible)
-    assert np.array_equal(rgb_cam, np.eye(3, dtype=np.float32))          # a file with no matrix: LibRaw's identity
-
-
-def test_a_mosaic_negpy_core_cannot_tile_is_demosaiced_by_libraw() -> None:
-    """negpy_core refuses a mosaic smaller than its tile: the decode falls back to LibRaw's Markesteijn
-    instead of failing the file."""
-    from unittest.mock import patch
-
-    import rawpy
-
-    import negpy.services.rendering.image_processor as ip
-
-    raw, algos = _XTransRaw(), []
-    real = raw.postprocess
-    raw.postprocess = lambda **kw: (algos.append(kw["demosaic_algorithm"]), real(**kw))[1]
-    with patch.object(ip, "loader_factory") as lf:
-        lf.get_loader.return_value = (raw, {})
-        rgb, _ = ImageProcessor()._decode_sensor_rgb("/x.raf", linear_raw=True, fast=False)
-    assert algos == [rawpy.DemosaicAlgorithm.LINEAR, rawpy.DemosaicAlgorithm.AHD]
-    assert rgb.shape == (6, 6, 3)
-
-
-def test_white_balance_headroom_keeps_what_the_multipliers_lift_past_white() -> None:
-    """A bright negative scan: red times its white balance passes the sensor ceiling. With headroom the
-    decode scales against the widest multiplier and gives the gain back in float, so red reads above 1.0
-    instead of clipping at it; without, it stays the Clip decode."""
-    from unittest.mock import patch
-
-    import negpy.services.rendering.image_processor as ip
-
-    class Raw(_XTransRaw):
-        camera_whitebalance = (2.0, 1.0, 1.5, 1.0)
-
-        def postprocess(self, **kwargs):
-            self.seen.update(kwargs)
-            return np.full((6, 6, 3), 65535, dtype=np.uint16)
 
     for headroom in (True, False):
-        raw = Raw()
+        raw = _WhiteRaw()
         with patch.object(ip, "loader_factory") as lf:
             lf.get_loader.return_value = (raw, {})
-            rgb, _ = ImageProcessor()._decode_sensor_rgb("/x.raf", linear_raw=False, fast=True, wb_headroom=headroom)
+            rgb, _ = ImageProcessor()._decode_sensor_rgb("/x.nef", linear_raw=False, fast=fast, wb_headroom=headroom)
         if headroom:
-            assert raw.seen["highlight_mode"] == 1 and raw.seen["bright"] == 1.0
-            assert rgb.dtype == np.float32 and np.allclose(rgb, 2.0)
+            assert raw.seen["bright"] == 1.0
+            assert rgb.dtype == np.float32
+            np.testing.assert_allclose(rgb[0, 0], (2.0, 1.0, 1.5), atol=1e-4)
         else:
-            assert raw.seen["highlight_mode"] == 0 and rgb.dtype == np.uint16
+            assert raw.seen["highlight_mode"] == 0 and rgb.dtype == np.uint16 and rgb.max() == 65535
 
 
-def test_a_highlight_mode_leaves_the_demosaic_to_libraw() -> None:
-    """LibRaw rebuilds blown highlights after its own demosaic, so that decode stays whole in LibRaw."""
-    import rawpy
+def test_white_balance_headroom_on_a_source_without_a_cfa() -> None:
+    """A linear DNG arrives as float32: the gains go on once, and it does not go dark."""
+    from unittest.mock import patch
 
-    seen, native = _decode_xtrans(fast=False, highlight_mode=3)
-    assert seen["demosaic_algorithm"] == rawpy.DemosaicAlgorithm.AHD
-    assert native == []
+    import negpy.services.rendering.image_processor as ip
+    from negpy.infrastructure.loaders.helpers import NonStandardFileWrapper
 
-
-def test_libraw_rgb_cam_inverts_the_normalised_camera_matrix() -> None:
-    from types import SimpleNamespace
-
-    from negpy.infrastructure.loaders.helpers import _XYZ_RGB, libraw_rgb_cam
-
-    cam_xyz = np.array([[1.3424, -0.6060, -0.1318], [-0.3720, 1.1525, 0.2410], [-0.0290, 0.1050, 0.7040], [0, 0, 0]])
-    m = libraw_rgb_cam(SimpleNamespace(rgb_xyz_matrix=cam_xyz))
-    cam_rgb = cam_xyz[:3] @ _XYZ_RGB
-    cam_rgb /= cam_rgb.sum(axis=1, keepdims=True)
-    assert np.allclose(m @ cam_rgb, np.eye(3), atol=1e-5)
-    assert np.allclose(m.sum(axis=1), 1.0, atol=1e-5)                    # white stays white
-    assert np.array_equal(libraw_rgb_cam(SimpleNamespace(rgb_xyz_matrix=np.zeros((4, 3)))), np.eye(3, dtype=np.float32))
+    raw = NonStandardFileWrapper(np.full((8, 8, 3), 0.8, dtype=np.float32), wb_gains=(2.0, 1.0, 1.5))
+    with patch.object(ip, "loader_factory") as lf:
+        lf.get_loader.return_value = (raw, {})
+        rgb, _ = ImageProcessor()._decode_sensor_rgb("/x.dng", linear_raw=False, wb_headroom=True)
+    np.testing.assert_allclose(rgb[0, 0], (1.6, 0.8, 1.2), atol=1e-4)
 
 
 def _fake_decode_recorder(calls, record=None):
@@ -292,6 +233,7 @@ def _fake_decode_recorder(calls, record=None):
         bake_camera_wb=False,
         load_ir=True,
         wb_headroom=False,
+        as_float32=False,
     ):
         calls.append(fast if record is None else record(fast, demosaic))
         return np.zeros((4, 4, 3), dtype=np.uint16), {"orientation": 1, "color_space": "sRGB"}
@@ -394,10 +336,9 @@ def test_detect_luma_reruns_the_gate_on_hair_threshold(monkeypatch) -> None:
     assert seen == [0.66, 0.9]
 
 
-def test_ir_ratio_gain_downsamples_once_per_source(monkeypatch) -> None:
-    """_ir_bake and _detect_luma each call _ir_ratio_gain every render. The cache key is
-    the source shape, not the downsampled one, so the second call resolves it without
-    repaying the full-res erode+resize (~130ms on a 34MP scan)."""
+def test_ir_ratio_terms_downsamples_once_per_source(monkeypatch) -> None:
+    """_ir_bake and _detect_luma each call _ir_ratio_terms every render. The cache key is the
+    source shape, so the second call does not downsample again."""
     import negpy.services.rendering.image_processor as ip
 
     ir = np.full((200, 200), 0.9, dtype=np.float32)
@@ -410,18 +351,18 @@ def test_ir_ratio_gain_downsamples_once_per_source(monkeypatch) -> None:
     monkeypatch.setattr(ip, "downsample_ir", lambda *a, **k: (calls.append(1), real(*a, **k))[1])
 
     service = ImageProcessor()
-    first = service._ir_ratio_gain(ir, img, "s")
+    first = service._ir_ratio_terms(ir, img, "s")
     assert len(calls) == 1
-    second = service._ir_ratio_gain(ir, img, "s")
+    second = service._ir_ratio_terms(ir, img, "s")
     assert len(calls) == 1, "a cache hit must not repay the downsample"
     assert np.array_equal(first[0], second[0]) and np.array_equal(first[1], second[1])
     assert first[2] == second[2] and first[3] == second[3]
 
-    service._ir_ratio_gain(ir, img, "other-source")
+    service._ir_ratio_terms(ir, img, "other-source")
     assert len(calls) == 2, "a new source must still recompute"
 
 
-def test_ir_ratio_gain_recomputes_when_the_repaired_buffer_grows(monkeypatch) -> None:
+def test_ir_ratio_terms_recomputes_when_the_repaired_buffer_grows(monkeypatch) -> None:
     """Detection follows the buffer, so a preview hit must not be served to an export of the
     same source: same IR plane, larger buffer, different detection scale."""
     import negpy.services.rendering.image_processor as ip
@@ -436,8 +377,8 @@ def test_ir_ratio_gain_recomputes_when_the_repaired_buffer_grows(monkeypatch) ->
     monkeypatch.setattr(ip, "downsample_ir", lambda p, t, **k: (targets.append(t), real(p, t, **k))[1])
 
     service = ImageProcessor()
-    service._ir_ratio_gain(ir, small, "s")
-    service._ir_ratio_gain(ir, big, "s")
+    service._ir_ratio_terms(ir, small, "s")
+    service._ir_ratio_terms(ir, big, "s")
     assert len(targets) == 2 and targets[0] != targets[1]
 
 

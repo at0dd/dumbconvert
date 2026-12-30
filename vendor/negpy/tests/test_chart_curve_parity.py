@@ -25,9 +25,7 @@ def _reference_points(config, toe, shoulder):
         pivot=pivot,
         d_min=d_min,
         toe=toe,
-        toe_width=config.toe_width,
         shoulder=shoulder,
-        shoulder_width=config.shoulder_width,
     )
     return slope, pivot, curve
 

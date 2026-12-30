@@ -137,10 +137,10 @@ fn apply_tone(c: vec3<f32>, hl: f32, sh: f32, wh: f32, bl: f32) -> vec3<f32> {
 @group(0) @binding(0) var input_tex: texture_2d<f32>;
 @group(0) @binding(1) var output_tex: texture_storage_2d<rgba32float, write>;
 @group(0) @binding(2) var<uniform> params: LabUniforms;
-// USM: (blurred L*, original L*) from lab_sharpen_h/v.wgsl.
+// USM: (blurred L*, original L*) from lab_blur_h/v.wgsl.
 // RL:  (deconvolved Y, observed Y) from the rl_*.wgsl chain. 1x1 dummy when sharpen=0.
 @group(0) @binding(3) var sharpen_tex: texture_2d<f32>;
-// (low-pass a*, low-pass b*) from chroma_lowpass_h/v.wgsl. 1x1 dummy when Chroma Denoise is off.
+// (low-pass a*, low-pass b*) from lab_blur_h/v.wgsl. 1x1 dummy when Chroma Denoise is off.
 @group(0) @binding(4) var chroma_tex: texture_2d<f32>;
 // (masking to apply, auto share) from sharpen_grain_pick.wgsl, read when Auto Masking is on.
 @group(0) @binding(5) var<storage, read> auto_mask: array<f32, 2>;
@@ -365,9 +365,8 @@ fn in_gamut(rgb: vec3<f32>) -> bool {
     return all(rgb >= vec3<f32>(-tol)) && all(rgb <= vec3<f32>(1.0 + tol));
 }
 
-// Saturation: an Oklab chroma scale. A pixel whose full push leaves the gamut takes a soft knee
-// toward its own headroom, found by 10 bisection steps, because an RGB clamp shifts hue.
-// Mirrors oklab_chroma_block in negpy_core/src/color.rs.
+// Saturation: an Oklab chroma scale with a soft knee toward the pixel's gamut headroom (10 bisection
+// steps), because an RGB clamp shifts hue. Mirrors oklab_chroma_block in negpy_core/src/color.rs.
 fn oklab_saturate(rgb: vec3<f32>, saturation: f32) -> vec3<f32> {
     let lab = rgb_to_oklab(rgb);
     let full = oklab_to_rgb(lab, saturation);

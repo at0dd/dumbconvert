@@ -1,6 +1,5 @@
 import os
 
-import numpy as np
 import pytest
 
 from negpy.kernel.system.config import APP_CONFIG
@@ -51,24 +50,6 @@ def test_malformed_skipped(tmp_path):
     _write(os.path.join(tmp_path, "bad_toml.toml"), "matrix = [[[not valid\n")
     _write(os.path.join(tmp_path, "no_matrix.toml"), 'name = "x"\n')
     assert SensorProfiles.list_profiles() == ["None"]
-
-
-def _fake_decode(monkeypatch, captures):
-    def fake(self, path):
-        return np.tile(np.array(captures[path], dtype=np.float32), (16, 16, 1))
-
-    monkeypatch.setattr("negpy.desktop.view.widgets.sensor_calibration_dialog.SensorCalibrationDialog._decode", fake)
-
-
-def _sensor_sidebar():
-    from unittest.mock import MagicMock
-
-    from negpy.desktop.session import AppState
-    from negpy.desktop.view.sidebar.sensor import SensorSidebar
-
-    controller = MagicMock()
-    controller.state = AppState()
-    return controller, SensorSidebar(controller)
 
 
 def test_two_names_sharing_a_slug_stay_two_profiles(tmp_path):

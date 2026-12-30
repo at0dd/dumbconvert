@@ -15,7 +15,7 @@ if TYPE_CHECKING:
 
 # Bump in any change that alters the bounds a frame measures for unchanged settings. Saved
 # per-frame bounds from an older version are dropped at startup (migrations/bounds.py).
-BOUNDS_VERSION = 6
+BOUNDS_VERSION = 13
 
 # Contrast Mask blur sigma, per-cent of the analysis grid's short side. Of the grid, not of
 # the render, so preview and export mask alike. Near the Frontier HyperTone blur's spread.
@@ -97,8 +97,31 @@ def _block_median_grid(img_log: ImageBuffer) -> ImageBuffer:
     b = int(np.ceil(max(h, w) / grid))
     if b <= 1 or h < b or w < b:
         return img_log
-    hb, wb = (h // b) * b, (w // b) * b
-    return negpy_core.block_median_grid(np.ascontiguousarray(img_log[:hb, :wb], dtype=np.float32), b)
+    img_log = _trim_symmetric(_trim_symmetric(img_log, b, 0), b, 1)
+    return negpy_core.block_median_grid(np.ascontiguousarray(img_log, dtype=np.float32), b)
+
+
+def _trim_symmetric(img: ImageBuffer, b: int, axis: int) -> ImageBuffer:
+    """Drop the pixels that do not fill a block of `b` so the block grid is the same under a flip or turn, because
+    a median ignores order. The leftover trims from both ends; an odd leftover also removes the middle pixel of an
+    odd length, or one more block of an even length."""
+    n = img.shape[axis]
+    r = n % b
+    if r == 0:
+        return img
+    if r % 2 == 1 and n % 2 == 0:
+        r += b
+        if r > n - b:
+            r = n % b
+    side = r // 2
+
+    def cut(lo: int, hi: int) -> ImageBuffer:
+        return img[lo:hi] if axis == 0 else img[:, lo:hi]
+
+    if r % 2 == 1:
+        mid = n // 2
+        return np.concatenate([cut(side, mid), cut(mid + 1, n - side)], axis=axis)
+    return cut(side, n - side)
 
 
 def prefilter_log_grid(
@@ -213,7 +236,7 @@ def sorted_channel_grid(img_log: ImageBuffer) -> np.ndarray:
     Per-channel sorted values of a prefiltered grid, shape (n, 3). The clip percentiles
     index into it, so a clip drag re-reads one sort instead of re-partitioning the grid.
     """
-    return np.sort(img_log.reshape(-1, 3), axis=0)
+    return negpy_core.sort_channels(np.ascontiguousarray(img_log, dtype=np.float32))
 
 
 def to_log_density(image: ImageBuffer) -> ImageBuffer:
@@ -326,13 +349,9 @@ def base_scan_density(base_log: Optional[Tuple[float, float, float]], unmix: Opt
 
 
 def luminance_density_range(bounds: LogNegativeBounds) -> float:
-    """
-    Single global density range as a luminance weighting of the
-    per-channel ranges. Replaces the green-only range so frames with a strong
-    single-channel cast don't swing the slope as hard, while green still
-    dominates so calibrated grade behaviour barely shifts. abs() keeps it
-    sign-safe for a slide's reversed (f > c) window.
-    """
+    """One global density range: the luma-weighted per-channel ranges, so a strong single-channel
+    cast moves the slope less than it moves that channel. abs() keeps a slide's reversed (f > c)
+    window sign-safe."""
     rr = abs(bounds.ceils[0] - bounds.floors[0])
     rg = abs(bounds.ceils[1] - bounds.floors[1])
     rb = abs(bounds.ceils[2] - bounds.floors[2])
@@ -801,14 +820,11 @@ def analyze_log_exposure_bounds_from_log(
         # of sums, not a mean of per-channel ratios, so a near-flat channel cannot inflate it.
         reach_f = sum(floors[ch] - c_floors[ch] for ch in range(3)) / total
         reach_c = sum(ceils[ch] - c_ceils[ch] for ch in range(3)) / total
-        # The window sits off the luma mean by the base's mean-minus-median channel offset, the
-        # placement the print constants are tuned to.
-        shift = (sum(c_ceils) - 3.0 * sorted(c_ceils)[1]) / total
-        floors = [c_floors[ch] + (reach_f + shift) * spans[ch] for ch in range(3)]
-        ceils = [c_ceils[ch] + (reach_c + shift) * spans[ch] for ch in range(3)]
+        floors = [c_floors[ch] + reach_f * spans[ch] for ch in range(3)]
+        ceils = [c_ceils[ch] + reach_c * spans[ch] for ch in range(3)]
     else:
         mean_lf, mean_lc = sum(floors) / 3.0, sum(ceils) / 3.0
-        mean_cf, mean_cc = sorted(c_floors)[1], sorted(c_ceils)[1]
+        mean_cf, mean_cc = sum(c_floors) / 3.0, sum(c_ceils) / 3.0
         floors = [mean_lf + (c_floors[ch] - mean_cf) for ch in range(3)]
         ceils = [mean_lc + (c_ceils[ch] - mean_cc) for ch in range(3)]
 

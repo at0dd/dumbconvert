@@ -45,24 +45,6 @@ def test_roll_average_on_both_axes_wins_over_picks():
     assert final == _t(locked)
 
 
-def _controller():
-    from dataclasses import replace
-    from unittest.mock import MagicMock
-
-    from negpy.desktop.controller import AppController
-    from negpy.desktop.session import AppState
-
-    ctrl = AppController.__new__(AppController)
-    ctrl.state = AppState()
-    ctrl.state.config = replace(ctrl.state.config, process=replace(ctrl.state.config.process, local_floors=(-1.0,) * 3, lock_bounds=True))
-    ctrl.state.last_metrics = {"final_bounds": LogNegativeBounds((-1.0, -1.0, -1.0), (0.0, 0.0, 0.0))}
-    ctrl.set_status = MagicMock()
-    ctrl.set_active_tool = MagicMock()
-    ctrl.tool_sync_requested = MagicMock()
-    ctrl.apply_config = lambda config, **_k: setattr(ctrl.state, "config", config)
-    return ctrl
-
-
 def _click(ctrl, field, value):
     from unittest.mock import MagicMock
 

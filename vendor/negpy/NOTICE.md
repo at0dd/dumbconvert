@@ -33,6 +33,15 @@ spektrafilm by Andrea Volpato, licensed CC BY-SA 4.0:
   https://github.com/andreavolpato/spektrafilm
   https://github.com/andreavolpato/spektrafilm/blob/main/SPEKTRAFILM_LICENSE.txt
 
+The Status A characteristic curves in scripts/print_curves/ (Kodak E-4021 for
+Portra Endura and Supra Endura, E-4070 for Endura Premier) and the Status A
+responsivities in scripts/print_dyes/status_a.csv are derived from spektrafilm's
+traces under the same license, resampled to a shared grid; d_max_drop in papers.py
+is solved from them (scripts/fit_d_max_drop.py). The curves for Ultra Endura and
+Ektacolor Edge are read by NegPy from Kodak's own sheets (E-4020, 2008, and
+E-7020, 2019; scripts/digitize_datasheet_curves.py).
+The Multigrade FB Classic curves are read by NegPy from Ilford's own sheet (October 2013).
+
 Modified by NegPy: the CSVs keep each profile's channel_density on its 5 nm grid
 where all three dyes are defined; print_luts/kodak_e4021.npz and kodak_2393.npz
 are baked from them, and papers.py holds the tone constants fitted to that data. NegPy distributes them under the GPL v3, which
@@ -47,6 +56,13 @@ NegPy.
 The print LUT negpy/features/exposure/print_luts/frontier.npz is derived from the
 color reproduction tables (ColorData.dat) of the Fujifilm Frontier
 350/370 A1 system software v7.6. The tables are not distributed with NegPy.
+
+The print LUT negpy/features/exposure/print_luts/nikon_scan.npz and the curve of
+the Digital (Nikon Scan) stock in papers.py are derived from the color
+management tables (CML4) and the LS-5000 tone curve of Nikon Scan 4, as
+documented by the cool-colors project (Rohan Pandula,
+https://github.com/rohanpandula/cool-colors). The tables are not distributed
+with NegPy.
 
 scripts/crosstalk_dyes/kodak_vision3_dyes.csv is the mean of spektrafilm's
 traces of the Kodak VISION3 50D, 200T, 250D and 500T dye curves (H-1-5203,
@@ -78,6 +94,12 @@ Apache-2.0), miniz_oxide (MIT OR Zlib OR Apache-2.0), adler2 (0BSD OR MIT OR Apa
 crc32fast and cfg-if (MIT OR Apache-2.0).
 negpy_core/Cargo.lock lists the exact versions.
 
+negpy_core/src/ahd.rs and negpy_core/src/ahd/ port the AHD demosaic of LibRaw 0.22.1
+(https://www.libraw.org/), Copyright (C) 2008-2025 LibRaw LLC, used under the GNU
+LGPL version 2.1, with code from dcraw.c, Copyright 1997-2018 Dave Coffin.
+negpy_core/src/markesteijn.rs ports its X-Trans demosaic, by Frank Markesteijn, under
+the same terms.
+
 negpy_core/src/resize.rs and negpy_core/src/filter.rs port OpenCV's float32 area
 resize, separable filter engine and bit-exact Gaussian kernel (including its
 softfloat exp table) so their results match cv2 bit for bit. negpy_core/src/lsd.rs
@@ -92,11 +114,13 @@ similarity estimate and Levenberg-Marquardt refinement (ptsetreg.cpp,
 levmarq.cpp). OpenCV, Apache License 2.0. SIFT is by David G. Lowe; its patent
 expired in March 2020.
 
-The X-Trans demosaic in negpy_core/src/xtrans.rs ports Frank Markesteijn's algorithm as
-LibRaw 0.22 implements it (`xtrans_interpolate`, `cielab` and `border_interpolate`), from
-dcraw.c by Dave Coffin; LibRaw is Copyright 2019-2025 LibRaw LLC, licensed LGPL 2.1 or
-CDDL 1.0, and NegPy takes it under the LGPL 2.1, whose section 3 allows the GPL. Modified
-by NegPy: every tile reads the untouched mosaic and writes its own block, so tiles run in
-parallel; `libraw_rgb_cam` in negpy/infrastructure/loaders/helpers.py re-derives LibRaw's
-camera matrix the same way.
-https://github.com/LibRaw/LibRaw
+The capture time zone lookup uses [tzfpy](https://github.com/ringsaturn/tzfpy), Copyright (c)
+ringsaturn, MIT License. Its time zone boundaries come from timezone-boundary-builder via
+tzf-dist, © OpenStreetMap contributors, licensed under the Open Database License (ODbL) 1.0.
+NegPy ships that data unmodified inside the tzfpy package:
+
+  https://github.com/evansiroky/timezone-boundary-builder
+  https://www.openstreetmap.org/copyright
+
+The tzdata package (Apache License 2.0) provides the IANA time zone database, which is in
+the public domain, for platforms without a system copy.
