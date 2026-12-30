@@ -7350,6 +7350,7 @@ class MainWindow(QMainWindow):
             self.edited()
         else:
             self._commit_history(p)
+            self.render_thumb(p)
         self.statusBar().showMessage(f"Straightened by {angle:+.1f}°")
 
     def on_autocrop(self, on: bool):

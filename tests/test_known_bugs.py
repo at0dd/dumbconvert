@@ -4,28 +4,13 @@ fail; once its bug is fixed it counts as an "unexpected success" and the run fai
 
 import unittest
 
-import numpy as np
 from PySide6.QtCore import Qt
 from PySide6.QtTest import QTest
 
-from support import AppTestCase, engine, exif_panel, idle, pump, qapp
+from support import AppTestCase, engine, exif_panel, qapp
 
 
 class KnownBugTest(AppTestCase):
-    @unittest.expectedFailure
-    def test_straightening_a_frame_you_left_refreshes_its_thumbnail(self):
-        """on_straightened renders no new thumbnail for a frame that is not on screen (on_levelled does)."""
-        win = self.open_roll(2)
-        first = win.photos[0]
-        before = first.thumb.copy()
-        win.grid.setCurrentRow(1)
-        idle(win)
-        win.on_straightened(first, 8.0)
-        idle(win)
-        pump(0.5)
-        idle(win)
-        self.assertFalse(first.thumb.shape == before.shape and np.array_equal(first.thumb, before))
-
     @unittest.expectedFailure
     def test_leaving_the_place_field_keeps_the_place_you_picked(self):
         """parse_gps reads any two numbers as coordinates, so an address with two numbers in it

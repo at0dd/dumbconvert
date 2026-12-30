@@ -4,6 +4,7 @@ import time
 import unittest
 from unittest import mock
 
+import numpy as np
 from PySide6.QtCore import QPointF, QRectF, Qt
 
 from support import AppTestCase, app, drag, engine, idle, mouse, painted, pinch, pump, unhover, wheel
@@ -369,6 +370,19 @@ class StraightenInWindowTest(PhotoTestCase):
         win._crop_seed = win.preview.crop = QRectF(0, 0, 1, 1)
         win.on_auto_crop_found(win.current, "x", ((0.1, 0.2, 0.8, 0.9), engine.auto_crop_key(st)))
         self.assertEqual([round(v, 3) for v in win.preview.crop.getCoords()], [0.1, 0.2, 0.8, 0.9])
+
+    def test_straightening_a_frame_you_left_refreshes_its_thumbnail(self):
+        """The measuring takes a moment, and you may have moved on."""
+        win = self.open_roll(2)
+        first = win.photos[0]
+        before = first.thumb.copy()
+        win.grid.setCurrentRow(1)
+        idle(win)
+        win.on_straightened(first, 8.0)
+        idle(win)
+        pump(0.5)
+        idle(win)
+        self.assertFalse(first.thumb.shape == before.shape and np.array_equal(first.thumb, before))
 
 
 class CleanAreaTest(PhotoTestCase):
