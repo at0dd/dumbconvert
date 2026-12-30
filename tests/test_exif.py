@@ -49,12 +49,38 @@ class CoordinatesTest(unittest.TestCase):
             "33.8688° S, 151.2093° E": (-33.8688, 151.2093), "40.7128° N, 74.0060° W": (40.7128, -74.006),
             "-33.8688, -70.5": (-33.8688, -70.5),
             "https://www.google.com/maps/@35.0116,135.7681,15z": (35.0116, 135.7681),
+            "https://maps.apple.com/?ll=35.0116,135.7681&q=Kyoto": (35.0116, 135.7681),
+            "https://maps.apple.com/place?coordinate=35.0116%2C135.7681&name=Kyoto": (35.0116, 135.7681),
+            "https://www.google.com/maps?q=-33.8688,151.2093": (-33.8688, 151.2093),
+            "geo:35.0116,135.7681": (35.0116, 135.7681),
+            "(35.0116, 135.7681)": (35.0116, 135.7681), "35.0116;135.7681": (35.0116, 135.7681), "10,20": (10, 20),
+            "33.8688 s 70.5 w": (-33.8688, -70.5), "S 33.8688, W 70.5": (-33.8688, -70.5),
+            "35.0116N135.7681E": (35.0116, 135.7681), "\u221233.8688, 70.5": (-33.8688, 70.5),
+            "135.7681° E, 35.0116° N": (35.0116, 135.7681),
         }.items():
             with self.subTest(text):
                 self.assertEqual(engine.parse_gps(text), want)
 
+    def test_degrees_minutes_and_seconds(self):
+        for text, want in {
+            "35°00'42.0\"N 135°46'05.2\"E": (35.011667, 135.768111),      # Google Maps
+            "35° 0′ 42″ N, 135° 46′ 5.2″ E": (35.011667, 135.768111),
+            "35°00’42.0”N 135°46’05.2”E": (35.011667, 135.768111),
+            "35°00'42.0''N 135°46'05.2''E": (35.011667, 135.768111),
+            "35°00'42.0\"N135°46'05.2\"E": (35.011667, 135.768111),
+            "33°52'7.7\"S 70°30'W": (-33.868806, -70.5), "35° 0.7' N, 135° 46.1' E": (35.011667, 135.768333),
+            "-0°30', 10°15'": (-0.5, 10.25),
+        }.items():
+            with self.subTest(text):
+                got = engine.parse_gps(text)
+                self.assertIsNotNone(got)
+                self.assertAlmostEqual(got[0], want[0], places=5)
+                self.assertAlmostEqual(got[1], want[1], places=5)
+
     def test_what_is_not_a_place_on_earth_is_refused(self):
-        for text in ("", None, "Kyoto", "35.0116", "95, 10", "10, 190"):
+        for text in ("", None, "Kyoto", "35.0116", "95, 10", "10, 190", "35,0116 135,7681", "3511",
+                     "Route 66, 10 Main Street", "10 Main Street, 90210", "35°70'N 135°46'E", "35 N, 40 N", "10 E, 20 E",
+                     "10 20 30", "N 35 S, E 10", "35 0 42 N 135 46 5 E"):
             with self.subTest(text):
                 self.assertIsNone(engine.parse_gps(text))
 
@@ -368,6 +394,16 @@ class ExifTabTest(AppTestCase):
         win.on_exif_edited("gps", "https://maps.google.com/@10.5,20.5,15z")
         self.assertEqual(p.exif["gps"], "10.500000, 20.500000")
         self.assertNotIn("gps_label", p.exif)
+
+    def test_leaving_the_place_field_keeps_the_place_you_picked(self):
+        """An address with two numbers in it is not taken for coordinates."""
+        self.patch(exif_panel, "flash", lambda *_a, **_k: None)   # its timer outlives the window
+        win = self.open_roll(2)
+        label = "Route 66, 10 Main Street"
+        win.on_roll_place(label, 34.5, -117.2)
+        win.place_edit.setText(label)
+        win.place_edit.editingFinished.emit()
+        self.assertEqual((win.group.location, win.group.location_label), ("34.500000, -117.200000", label))
 
     def test_what_is_not_understood_changes_nothing(self):
         win = self.open_exif()
