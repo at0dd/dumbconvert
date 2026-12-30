@@ -2141,6 +2141,26 @@ class RollProgressTest(AppTestCase):
         self.assertLess(bar.value(), 0.5, "a new analysis did not start the bar from empty")
         g.analyzing = False
 
+    def test_asking_for_the_film_stock_waits_for_a_message(self):
+        """The line asks 2.5 s after the analysis, and cleared an "Exported" that had just come."""
+        win = self.open_roll(2)
+        line = win.roll_progress
+        self.assertTrue(line.showing_done)
+        win.statusBar().showMessage("Exported 2 image(s).")
+        line._hide.start(50)
+        pump(0.3)
+        self.assertFalse(line.showing_done)
+        self.assertEqual(win.statusBar().currentMessage(), "Exported 2 image(s).")
+        self.assertFalse(line.isVisible(), "drawn over the message")
+        win.statusBar().showMessage("Another one", 50)
+        self.assertFalse(line.isVisible(), "drawn over the next message")
+        pump(0.3)
+        self.assertTrue(line.isVisible() and line.waiting, "the film stock is never asked for")
+        win.statusBar().showMessage("Later")          # asked already: a message covers the line as before
+        win._show_roll_progress()                     # another roll is opened: it asks at once
+        self.assertEqual(win.statusBar().currentMessage(), "")
+        self.assertTrue(line.isVisible())
+
 
 class LoadingRevealTest(AppTestCase):
     """Opening a roll: every frame shows its negative at once, then turns into its conversion, one after

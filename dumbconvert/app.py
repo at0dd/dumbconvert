@@ -4097,8 +4097,10 @@ class MainWindow(QMainWindow):
         self.signals.roll.connect(self.on_roll_analyzed)
         self.signals.roll_progress.connect(self.on_roll_progress)
         self.roll_progress = RollProgress()
-        self.roll_progress.after_done = self._show_roll_progress     # then ask for a missing film stock
+        self.roll_progress.after_done = self._after_roll_done     # then ask for a missing film stock
+        self._ask_film_later = False              # a message was in the way
         self.setStatusBar(StatusBar(self))
+        self.statusBar().messageChanged.connect(self._on_message_changed)
         self.statusBar().addWidget(self.roll_progress)
         # At the right of the bottom bar: the view switch (and, in Grid, how big its frames are)
         views = QWidget()
@@ -6389,6 +6391,18 @@ class MainWindow(QMainWindow):
     def on_roll_progress(self, g: Group, frac: float):
         if g.analyzing:
             g.progress = max(g.progress, frac)
+            self._show_roll_progress()
+
+    def _after_roll_done(self):
+        """"Roll analysed" has gone. A message that came meanwhile ("Exported 2 image(s).") stays: the
+        line asks for a missing film stock once that has gone too."""
+        self._ask_film_later = bool(self.statusBar().currentMessage())
+        if not self._ask_film_later:
+            self._show_roll_progress()
+
+    def _on_message_changed(self, text: str):
+        if self._ask_film_later and not text:
+            self._ask_film_later = False
             self._show_roll_progress()
 
     def _show_roll_progress(self):
