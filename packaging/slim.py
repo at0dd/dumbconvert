@@ -87,6 +87,11 @@ def main(app: Path) -> int:
         if any(binding.name.startswith(fw + ".") for fw in QT_FRAMEWORKS):
             remove(binding, removed)
 
+    # PyInstaller links Frameworks and Resources to each other: drop the links to what was removed, which
+    # a strict signature check (and Apple's notarization) refuses.
+    for link in [f for f in app.rglob("*") if f.is_symlink() and not f.exists()]:
+        remove(link, removed)
+
     # proof: nothing left in the app links to what was removed
     # (a library removed here may also ship elsewhere in the app under its name, e.g. Pillow's own libavif:
     # a link is broken only when nothing of that name is left)

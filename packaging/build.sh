@@ -40,6 +40,7 @@ VERSION=$(.venv/bin/python -c "import dumbconvert; print(dumbconvert.__version__
 /usr/libexec/PlistBuddy -c "Add :LSEnvironment:MallocSpaceEfficient string 1" dist/DumbConvert.app/Contents/Info.plist
 # ad-hoc signature: an unsigned Apple Silicon app is refused outright as "damaged"
 codesign --force --deep --sign - dist/DumbConvert.app
+codesign --verify --deep --strict dist/DumbConvert.app      # stops the build if anything in the app is broken
 # zip with ditto, which keeps the app's symlinks and signature intact
 ditto -c -k --keepParent dist/DumbConvert.app "dist/DumbConvert-$VERSION-macos-arm64.zip"
 echo "Built: dist/DumbConvert.app  ($(du -sh dist/DumbConvert.app | cut -f1))   zip: dist/DumbConvert-$VERSION-macos-arm64.zip"
