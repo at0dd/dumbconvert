@@ -4,13 +4,16 @@
 
 ## How I tested it
 
-<!-- Which macOS version, what you did in the real app, and what you saw. -->
+<!--
+Which macOS version, what you did in the real app, and what you saw.
 
-- [ ] Tests pass: `.venv/bin/python tests/run.py`
-- [ ] Lint passes: `.venv/bin/ruff check .`
-- [ ] I added a test for this fix (or explained below why it can't have one)
-- [ ] If colours changed on purpose: the reference is updated and the reason is explained below
-- [ ] No scans are included
+Before you open this:
+- Tests pass: `.venv/bin/python tests/run.py`
+- Lint passes: `.venv/bin/ruff check .`
+- Add a test for this fix, or explain here why it can't have one.
+- If colours changed on purpose, update the reference and explain why here.
+- Don't include any scans.
+-->
 
 ## Screenshots / before and after
 
