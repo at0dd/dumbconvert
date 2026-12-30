@@ -1,6 +1,6 @@
 import unittest
 from dataclasses import replace
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 
 import numpy as np
 
@@ -175,33 +175,6 @@ class TestKneeSolve(unittest.TestCase):
 
 
 class TestZonePlacementLifecycle(unittest.TestCase):
-    def setUp(self):
-        from negpy.desktop.controller import AppController
-        from negpy.desktop.session import AppState, DesktopSessionManager
-        from negpy.services.rendering.preview_manager import PreviewManager
-
-        self.mock_session_manager = MagicMock(spec=DesktopSessionManager)
-        self.mock_session_manager.state = AppState()
-        self.mock_session_manager.repo = MagicMock()
-        with (
-            patch("negpy.desktop.controller.RenderWorker") as mock_rw_class,
-            patch("negpy.desktop.controller.PreviewManager") as mock_pm_class,
-        ):
-            mock_rw_class.return_value = MagicMock()
-            mock_pm_class.return_value = MagicMock(spec=PreviewManager)
-            mock_pm_class.return_value.load_linear_preview.return_value = (None, (0, 0), {})
-            self.controller = AppController(self.mock_session_manager)
-        self.controller.state.preview_raw = np.empty((8, 8, 3), dtype=np.float32)
-        self.controller.state.current_file_hash = "f1"
-        self.controller.canvas = MagicMock()
-        self.controller.canvas.display_size.return_value = (8, 8)
-        # Vertical ramp: a click's ny picks its normalized-log value, so two pins
-        # at different heights read two different tones.
-        ramp = np.tile(np.linspace(0.15, 0.85, 8, dtype=np.float32).reshape(8, 1, 1), (1, 8, 3))
-        self.controller.state.last_metrics["normalized_log"] = ramp
-        self.render_tasks: list = []
-        self.controller.render_requested.connect(self.render_tasks.append)
-
     def tearDown(self):
         import gc
 
@@ -235,14 +208,6 @@ class TestZonePlacementLifecycle(unittest.TestCase):
 class TestZoneStripArming(unittest.TestCase):
     """The strip is the control: a cell click says which zone the next pin prints as."""
 
-    def _strip(self):
-        from negpy.desktop.view.widgets.charts import ZoneStripWidget
-
-        strip = ZoneStripWidget()
-        strip.resize(110, 24)
-        strip.update_data(np.full(11, 0.1))
-        return strip
-
     def _click(self, strip, x: float):
         from PyQt6.QtCore import QEvent, QPointF, Qt
         from PyQt6.QtGui import QMouseEvent
@@ -275,28 +240,6 @@ class TestZoneStripArming(unittest.TestCase):
                 Qt.KeyboardModifier.NoModifier,
             )
         )
-
-
-class TestZonePlacementRows(unittest.TestCase):
-    def _widget(self):
-        from negpy.desktop.view.widgets.stats import ZonePlacementRows
-
-        return ZonePlacementRows()
-
-
-class TestZonePlacementConfirmKey(unittest.TestCase):
-    """Enter accepts the placement from the canvas, with one pin or two."""
-
-    def _overlay(self, pins: int):
-        from negpy.desktop.session import AppState, ToolMode
-        from negpy.desktop.view.canvas.overlay import CanvasOverlay
-        from negpy.features.exposure.placement import ZonePin
-
-        state = AppState()
-        state.zone_pins = [ZonePin(nx=0.5, ny=0.5, val_rgb=(0.5,) * 3, val_luma=0.5, target_zone=5.0) for _ in range(pins)]
-        overlay = CanvasOverlay(state)
-        overlay.set_tool_mode(ToolMode.ZONE_PLACE)
-        return overlay
 
 
 if __name__ == "__main__":

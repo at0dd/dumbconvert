@@ -12,3 +12,4 @@ imageio
 piexif
 wgpu==0.31.1
 pillow-heif
+tzfpy

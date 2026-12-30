@@ -15,6 +15,8 @@ use crate::mathf::{exp_f64, exp10_f64, log1p_f64, log10_f64, pow_f64, tanh_f64};
 const LUMA_R: f64 = 0.2974;
 const LUMA_G: f64 = 0.6273;
 const LUMA_B: f64 = 0.0753;
+/// `KNEE_REACH` in negpy/features/exposure/logic.py.
+const KNEE_REACH: f64 = 0.7;
 
 /// An HxW (or HxWxK) float32 plane.
 #[derive(Clone, Copy)]
@@ -23,12 +25,12 @@ pub struct Plane<'a> {
     pub w: usize,
 }
 
-/// Tone-limited masks: K shape alphas per pixel, (stops, ISO-R delta, e0, e1) per mask, and the
-/// unlimited masks' ISO-R plane.
+/// Tone-limited masks: K shape alphas per pixel, (stops, ISO-R delta, e0, e1, filter R, G, B
+/// stops) per mask, and the unlimited masks' ISO-R plane.
 #[derive(Clone, Copy)]
 pub struct Keys<'a> {
     pub alpha: &'a [f32],
-    pub params: &'a [[f64; 4]],
+    pub params: &'a [[f64; 7]],
     pub deltas: Plane<'a>,
 }
 
@@ -54,7 +56,8 @@ pub struct Lut<'a> {
 /// by toe_shoulder_strength. `d_min_rgb` is paper white per channel; `dye_mix` couples the dye
 /// densities above it. `ev` is dodge and burn in print stops times `ev_scale` (positive burns),
 /// `grade` a slope factor per pixel. `keys` are tone-limited masks whose ISO-R grade adds to
-/// their deltas about `r0` and replaces `grade`. `flash` is preflash as a fraction of the
+/// their deltas about `r0` and replaces `grade`. `filter` (HxWx3) is the unlimited masks'
+/// filtration in stops per channel. `flash` is preflash as a fraction of the
 /// threshold exposure. `bpc` maps paper black (or the LUT's `black`) to display black. `lut`
 /// replaces 10^-D on the density above base.
 #[derive(Clone, Copy)]
@@ -64,8 +67,9 @@ pub struct PrintCurve<'a> {
     pub curvatures: [f32; 3],
     pub toe: [f64; 3],
     pub shoulder: [f64; 3],
-    pub toe_width: [f64; 3],
-    pub shoulder_width: [f64; 3],
+    /// Toe and Shoulder: the stretch of the tone scale past each knee, 1 = the paper's own.
+    pub toe_stretch: [f64; 3],
+    pub shoulder_stretch: [f64; 3],
     pub cmy_offsets: [f32; 3],
     pub shadow_cmy: [f32; 3],
     pub highlight_cmy: [f32; 3],
@@ -73,7 +77,6 @@ pub struct PrintCurve<'a> {
     pub d_max: f64,
     pub a_toe_base: f64,
     pub a_sh_base: f64,
-    pub width_ref: f64,
     pub toe_height: f64,
     pub sh_height: f64,
     pub zone_center: f64,
@@ -92,6 +95,7 @@ pub struct PrintCurve<'a> {
     pub sep: Option<([f64; 3], f64, f64)>,
     pub ev: Option<Plane<'a>>,
     pub ev_scale: [f32; 3],
+    pub filter: Option<&'a [f32]>,
     pub grade: Option<Plane<'a>>,
     pub keys: Option<Keys<'a>>,
     pub r0: f64,
@@ -110,22 +114,18 @@ pub struct PrintCurve<'a> {
 /// The per-channel bounds the kernel's prologue derives.
 #[derive(Clone, Copy)]
 struct Bounds {
-    a_hl: [f64; 3],
-    a_sh: [f64; 3],
     d_min_eff: [f64; 3],
     d_max_eff: [f64; 3],
-    bpc_black: [f64; 3],
+    bpc_black: f64,
     use_split: bool,
 }
 
 fn bounds(p: &PrintCurve) -> Bounds {
-    let eps = 1e-6;
     let mut b = Bounds {
-        a_hl: [0.0; 3],
-        a_sh: [0.0; 3],
         d_min_eff: [0.0; 3],
         d_max_eff: [0.0; 3],
-        bpc_black: [0.0; 3],
+        // BPC references the physical d_max, so a lowered d_max_eff stays lifted.
+        bpc_black: exp10_f64(-p.d_max),
         use_split: p
             .shadow_grade
             .iter()
@@ -133,17 +133,7 @@ fn bounds(p: &PrintCurve) -> Bounds {
             .any(|&g| g != 0.0),
     };
     for ch in 0..3 {
-        b.a_hl[ch] = p.a_sh_base * p.width_ref / p.shoulder_width[ch].max(eps);
-        let a_sh_w = p.a_toe_base * p.width_ref / p.toe_width[ch].max(eps);
-        let t = p.toe[ch];
-        // A negative toe tightens the shadow roll-off instead of moving d_max_eff past paper black.
-        let d_max_base = if t >= 0.0 {
-            b.a_sh[ch] = a_sh_w;
-            p.d_max - t * p.toe_height
-        } else {
-            b.a_sh[ch] = a_sh_w * (1.0 - t * 4.0);
-            p.d_max
-        };
+        let d_max_base = p.d_max - p.toe[ch] * p.toe_height;
         let dmn = (p.d_min_rgb[ch] + p.shoulder[ch] * p.sh_height).max(0.0);
         b.d_min_eff[ch] = dmn;
         b.d_max_eff[ch] = if d_max_base < dmn + 0.1 {
@@ -151,13 +141,6 @@ fn bounds(p: &PrintCurve) -> Bounds {
         } else {
             d_max_base
         };
-        // BPC references the physical d_max, so toe lifts survive; a negative toe raises the clip.
-        let db = if t < 0.0 {
-            p.d_max + t * p.toe_height
-        } else {
-            p.d_max
-        };
-        b.bpc_black[ch] = exp10_f64(-db);
     }
     b
 }
@@ -299,12 +282,24 @@ fn run(
     let at = |plane: &Plane, i: usize| plane.data[y * plane.w + x0 + i];
     let mut gfac = [1f64; RUN];
     let mut ev_px = [0f64; RUN];
+    let mut filter = [[0f64; RUN]; 3];
+    let per_channel = p.keys.is_some() || p.filter.is_some();
+    if per_channel && let Some(ev) = &p.ev {
+        for i in 0..n {
+            ev_px[i] = at(ev, i) as f64;
+        }
+    }
+    if let Some(f) = p.filter {
+        let f = &f[(y * w + x0) * 3..][..n * 3];
+        for (i, f) in f.as_chunks::<3>().0.iter().enumerate() {
+            for ch in 0..3 {
+                filter[ch][i] = f[ch] as f64;
+            }
+        }
+    }
     if let Some(k) = &p.keys {
         let m = k.params.len();
         for i in 0..n {
-            if let Some(ev) = &p.ev {
-                ev_px[i] = at(ev, i) as f64;
-            }
             // The unburned tone: no mask can move the pixels it selects.
             let q = px[i];
             let lum = LUMA_R * q[0] as f64 + LUMA_G * q[1] as f64 + LUMA_B * q[2] as f64;
@@ -314,6 +309,9 @@ fn run(
                     * smoothstep01((lum - kp[2]) / (kp[3] - kp[2]));
                 ev_px[i] += kp[0] * a;
                 dr += kp[1] * a;
+                for ch in 0..3 {
+                    filter[ch][i] += kp[4 + ch] * a;
+                }
             }
             gfac[i] = p.r0 / (p.r0 + dr).clamp(p.r_min, p.r_max);
         }
@@ -350,9 +348,10 @@ fn run(
         }
         let offset = p.cmy_offsets[ch] as f64;
         let scale = p.ev_scale[ch];
-        if p.keys.is_some() {
+        if per_channel {
+            let filter = &filter[ch];
             for i in 0..n {
-                v[i] = v[i] + offset + (ev_px[i] * scale as f64) as f32 as f64;
+                v[i] = v[i] + offset + ((ev_px[i] + filter[i]) * scale as f64) as f32 as f64;
             }
         } else if let Some(ev) = &p.ev {
             for i in 0..n {
@@ -412,7 +411,24 @@ fn run(
                 *x += p.shadow_density * w_zsh + p.highlight_density * w_zhi;
             }
         }
-        let (dmn, dmx, a_hl, a_sh) = (b.d_min_eff[ch], b.d_max_eff[ch], b.a_hl[ch], b.a_sh[ch]);
+        let (dmn, dmx, a_hl, a_sh) = (b.d_min_eff[ch], b.d_max_eff[ch], p.a_sh_base, p.a_toe_base);
+        let (inv_hl, inv_sh) = (1.0 / p.shoulder_stretch[ch], 1.0 / p.toe_stretch[ch]);
+        if inv_hl != 1.0 || inv_sh != 1.0 {
+            // `knee_warp`: the identity at v_star, each side's stretch only on its own side.
+            let vs = p.v_star;
+            let r_hl = (KNEE_REACH * (vs - dmn)).max(1e-6);
+            let r_sh = (KNEE_REACH * (dmx - vs)).max(1e-6);
+            for x in v[..n].iter_mut() {
+                let d = *x - vs;
+                let (r, inv) = if d < 0.0 {
+                    (r_hl, inv_hl)
+                } else {
+                    (r_sh, inv_sh)
+                };
+                let u = d / r;
+                *x = vs + d * (inv + (1.0 - inv) / (1.0 + u * u).sqrt());
+            }
+        }
         for x in v[..n].iter_mut() {
             let v1 = dmn + softplus(a_hl * (*x - dmn)) / a_hl;
             *x = dmx - softplus(a_sh * (dmx - v1)) / a_sh;
@@ -471,7 +487,7 @@ fn run(
         }
     } else {
         for c in 0..3 {
-            let (black, bpc) = (b.bpc_black[c], p.bpc);
+            let (black, bpc) = (b.bpc_black, p.bpc);
             for i in 0..n {
                 let t = exp10_f64(-dens[c][i]);
                 let t = if bpc { (t - black) / (1.0 - black) } else { t };

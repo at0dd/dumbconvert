@@ -126,6 +126,66 @@ fn levels_to_unit<'py>(
     )
 }
 
+fn tile<'py, T: numpy::Element + Copy + Into<f64> + Sync>(
+    py: Python<'py>,
+    img: PyReadonlyArrayDyn<'py, T>,
+    black: [f32; 3],
+    denom: [f32; 3],
+    lut: Option<PyReadonlyArray1<'py, f32>>,
+) -> PyResult<Bound<'py, PyArray3<f32>>> {
+    let [h, w, cn] = img.shape()[..] else {
+        return Err(PyValueError::new_err("tile_levels needs an HxWxC array"));
+    };
+    if cn < 3 {
+        return Err(PyValueError::new_err("needs three channels"));
+    }
+    let not_contiguous = |_| PyValueError::new_err("needs contiguous arrays");
+    let src = img.as_slice().map_err(not_contiguous)?;
+    let lut = lut
+        .as_ref()
+        .map(|t| t.as_slice())
+        .transpose()
+        .map_err(not_contiguous)?;
+    if lut.is_some_and(|t| t.is_empty()) {
+        return Err(PyValueError::new_err("needs a non-empty table"));
+    }
+    let out = PyArray3::<f32>::zeros(py, [h, w, 3], false);
+    {
+        let mut rw = out.readwrite();
+        let dst = rw.as_slice_mut()?;
+        super::detach(py, dst.len(), || {
+            loaders::tile_levels(src, cn, lut, black, denom, dst)
+        });
+    }
+    Ok(out)
+}
+
+/// `np.clip((lut[v] - black) / denom, 0, 1)` in float32 of the first three channels of an
+/// HxWxC uint8, uint16 or uint32 tile; `denom` is per channel and nonzero.
+#[pyfunction]
+#[pyo3(signature = (img, black, denom, lut=None))]
+fn tile_levels<'py>(
+    py: Python<'py>,
+    img: &Bound<'py, PyAny>,
+    black: [f32; 3],
+    denom: [f32; 3],
+    lut: Option<PyReadonlyArray1<'py, f32>>,
+) -> PyResult<Bound<'py, PyArray3<f32>>> {
+    if let Ok(a) = img.extract::<PyReadonlyArrayDyn<u16>>() {
+        return tile(py, a, black, denom, lut);
+    }
+    if let Ok(a) = img.extract::<PyReadonlyArrayDyn<u8>>() {
+        return tile(py, a, black, denom, lut);
+    }
+    tile(
+        py,
+        img.extract::<PyReadonlyArrayDyn<u32>>()?,
+        black,
+        denom,
+        lut,
+    )
+}
+
 fn curve_rows<'a>(curves: &'a PyReadonlyArray2<'_, f32>) -> PyResult<(&'a [f32], usize)> {
     let [3, n] = curves.shape()[..] else {
         return Err(PyValueError::new_err("needs 3 x N curves"));
@@ -298,9 +358,67 @@ fn logluv_to_rgb<'py>(
     Ok(out)
 }
 
+/// `xtrans_third` of an HxW uint16 mosaic whose first photosite is at (0, 0) of the 6x6 uint8
+/// `pattern`: an (H // 3)x(W // 3)x3 uint16 image.
+#[pyfunction]
+fn xtrans_third<'py>(
+    py: Python<'py>,
+    mosaic: PyReadonlyArray2<'py, u16>,
+    pattern: PyReadonlyArray2<'py, u8>,
+    black: [f32; 3],
+    ceiling: [f32; 3],
+    scale: [f32; 3],
+) -> PyResult<Bound<'py, PyArray3<u16>>> {
+    let [h, w] = mosaic.shape()[..] else {
+        unreachable!()
+    };
+    if h < 3 || w < 3 {
+        return Err(PyValueError::new_err("xtrans_third needs a 3x3 block"));
+    }
+    if pattern.shape() != [6, 6] {
+        return Err(PyValueError::new_err("the X-Trans pattern is 6x6"));
+    }
+    let cfa: [[u8; 6]; 6] =
+        std::array::from_fn(|y| std::array::from_fn(|x| *pattern.get([y, x]).unwrap_or(&3)));
+    let whole = |top: usize, left: usize| {
+        (0..3u8).all(|k| (0..9).any(|i| cfa[top + i / 3][left + i % 3] == k))
+    };
+    if cfa.iter().flatten().any(|&k| k > 2)
+        || ![(0, 0), (0, 3), (3, 0), (3, 3)]
+            .iter()
+            .all(|&(y, x)| whole(y, x))
+    {
+        return Err(PyValueError::new_err(
+            "each 3x3 block of the pattern needs red, green and blue",
+        ));
+    }
+    if ceiling.iter().any(|c| c.is_nan() || *c < 0.0) {
+        return Err(PyValueError::new_err("a ceiling is below zero"));
+    }
+    let src = mosaic
+        .as_slice()
+        .map_err(|_| PyValueError::new_err("needs a contiguous array"))?;
+    let levels = loaders::BinLevels {
+        black,
+        ceiling,
+        scale,
+    };
+    let out = PyArray3::<u16>::zeros(py, [h / 3, w / 3, 3], false);
+    {
+        let mut rw = out.readwrite();
+        let dst = rw.as_slice_mut()?;
+        super::detach(py, src.len(), || {
+            loaders::xtrans_third(src, w, &cfa, levels, dst)
+        });
+    }
+    Ok(out)
+}
+
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(xtrans_third, m)?)?;
     m.add_function(wrap_pyfunction!(split_rgb_ir, m)?)?;
     m.add_function(wrap_pyfunction!(levels_to_unit, m)?)?;
+    m.add_function(wrap_pyfunction!(tile_levels, m)?)?;
     m.add_function(wrap_pyfunction!(decode_curves, m)?)?;
     m.add_function(wrap_pyfunction!(into_gamut, m)?)?;
     m.add_function(wrap_pyfunction!(decode_sgilog32, m)?)?;

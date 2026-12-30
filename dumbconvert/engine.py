@@ -330,9 +330,10 @@ def to_config(st: Settings, uncropped: bool = False, path: Path | None = None,
         "hsl_hue": _mixer(st)[0],
         "hsl_saturation": _mixer(st)[1],
         "hsl_luminance": tuple(st.hsl_luminance),
-        # A spot is a search area: NegPy repairs only what stands out from the film around it.
+        # A spot is a search area: NegPy repairs only what stands out from the film around it. It is sent as a
+        # stroke from the point to itself, because NegPy rebuilds all film under a one-point stroke.
         # An area is filled with the same repair, band by band (_inside_strokes).
-        "manual_heal_strokes": [([[x, y]], float(size), 0.0, 0.0) for x, y, size in st.heal_spots]
+        "manual_heal_strokes": [([[x, y], [x, y]], float(size), 0.0, 0.0) for x, y, size in st.heal_spots]
         + (_inside_strokes(_as_tuples(st.heal_areas)) if st.heal_areas else []),
         "analysis_buffer": st.border,
         "analysis_rect": st.analysis_rect,

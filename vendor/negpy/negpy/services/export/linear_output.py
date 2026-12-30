@@ -3,6 +3,7 @@
 Output format is TIFF (zlib-compressed) or lossless JPEG XL.
 """
 
+from negpy.kernel.system.i18n import mark, tr
 import io
 import os
 from dataclasses import dataclass, replace
@@ -26,6 +27,7 @@ from negpy.features.geometry.logic import apply_radial_distortion
 from negpy.features.geometry.models import GeometryConfig
 from negpy.features.lens.logic import apply_lens
 from negpy.features.lens.models import LensCorrections, LensMetadata
+from negpy.features.process.logic import triplet_demosaic
 from negpy.features.process.models import DemosaicMode, ProcessConfig, SensorUnmix
 from negpy.features.process.sensor import apply_sensor_correction
 from negpy.features.hdr.logic import merge_bracket
@@ -34,7 +36,9 @@ from negpy.features.rgbscan.logic import merge_rgb_triplet
 from negpy.features.rgbscan.models import RgbScanConfig, is_rgb_triplet
 from negpy.features.stitch.logic import stitch_composite
 from negpy.features.stitch.models import StitchConfig, stitch_has_triplets
+from negpy.infrastructure.loaders.ahd import postprocess_f32
 from negpy.infrastructure.loaders.constants import SUPPORTED_JPEG_EXTENSIONS, SUPPORTED_RAW_EXTENSIONS, SUPPORTED_TIFF_EXTENSIONS
+from negpy.infrastructure.loaders.arq import ArqRaw, is_arq
 from negpy.infrastructure.loaders.lens_metadata import bind_decode, read_lens_metadata
 from negpy.infrastructure.loaders.helpers import NonStandardFileWrapper, read_orientation, resolve_demosaic
 from negpy.infrastructure.loaders.pakon_loader import PakonLoader
@@ -48,7 +52,7 @@ from negpy.infrastructure.loaders.rawpy_loader import (
     _peek_linear_dng_rgb,
     _peek_linearraw_4ch,
 )
-from negpy.kernel.image.logic import _to_uint16_jit, apply_exif_orientation, apply_geometry_orientation, ensure_rgb, uint16_to_float32
+from negpy.kernel.image.logic import _to_uint16_jit, apply_exif_orientation, apply_geometry_orientation
 
 
 @dataclass(frozen=True)
@@ -226,11 +230,11 @@ def _apply_user_geometry(f32: np.ndarray, geometry: GeometryConfig) -> np.ndarra
 
 
 TIFF_GAMMA_OPTIONS: list[tuple[str, str]] = [
-    ("linear", "Linear (1.0)"),
-    ("1.8", "Gamma 1.8"),
-    ("2.2", "Gamma 2.2"),
-    ("2.4", "Gamma 2.4"),
-    ("2.6", "Gamma 2.6"),
+    ("linear", mark("Linear (1.0)")),
+    ("1.8", mark("Gamma 1.8")),
+    ("2.2", mark("Gamma 2.2")),
+    ("2.4", mark("Gamma 2.4")),
+    ("2.6", mark("Gamma 2.6")),
     ("srgb", "sRGB"),
     ("lstar", "L*"),
     ("rec709", "Rec.709"),
@@ -286,6 +290,7 @@ def _apply_ice(rgb: np.ndarray, ir: np.ndarray, retouch: RetouchConfig) -> np.nd
         apply_score_repair,
         downsample_ir,
         ir_defect_score,
+        ir_attenuation_onset,
         ir_detect_cutoff,
         ir_detect_target,
         ir_ratio_and_gain,
@@ -299,10 +304,11 @@ def _apply_ice(rgb: np.ndarray, ir: np.ndarray, retouch: RetouchConfig) -> np.nd
         rgb_det = negpy_core.resize_area(np.ascontiguousarray(rgb, dtype=np.float32), (max(1, round(w * s)), max(1, round(h * s))))
     else:
         rgb_det = rgb
-    ratio_det, gain_det, degenerate, _ = ir_ratio_and_gain(ir_det, rgb_det)
+    onset = ir_attenuation_onset(retouch.ir_threshold)
+    ratio_det, gain_det, degenerate, _ = ir_ratio_and_gain(ir_det, rgb_det, onset)
     if degenerate:
         return rgb
-    score_det = ir_defect_score(ratio_det, ir_detect_cutoff(retouch.ir_threshold, retouch.ir_attenuation))
+    score_det = ir_defect_score(ratio_det, ir_detect_cutoff(retouch.ir_threshold, retouch.ir_attenuation), onset)
     out = apply_ir_attenuation(rgb, gain_det) if retouch.ir_attenuation else rgb
     out = apply_score_repair(out, score_det)
     return out
@@ -444,7 +450,7 @@ def _decode_source(
         meta = _read_source_meta_tiff(file_path)
         rgb, ir = _decode_tiff(file_path, gamma_key=gamma_key, expansion=expansion)
         return rgb, ir, None, meta
-    raise ValueError(f"Linear Output is not supported for this file type: {file_path}")
+    raise ValueError(tr("Linear Output is not supported for this file type: {value}", value=file_path))
 
 
 PAKON_EXPANSION = 4.0
@@ -530,7 +536,7 @@ def _decode_pakon(file_path: str, expansion: Optional[float] = None) -> tuple[np
     ctx_mgr, metadata = loader.load(file_path)
     with ctx_mgr as wrapper:
         if not isinstance(wrapper, NonStandardFileWrapper):
-            raise TypeError("Expected NonStandardFileWrapper from PakonLoader")
+            raise TypeError(tr("Expected NonStandardFileWrapper from PakonLoader"))
         f32 = wrapper.data
     factor = expansion if expansion is not None else _default_pakon_expansion(file_path)
     if factor > 1.0:
@@ -585,7 +591,7 @@ def _decode_noritsu(
     """Read a headerless Noritsu EZController RAW. Returns (rgb, None)."""
     dims = detect_noritsu_dims(file_path)
     if dims is None:
-        raise ValueError(f"Unknown Noritsu dimensions for {file_path}")
+        raise ValueError(tr("Unknown Noritsu dimensions for {value}", value=file_path))
     w, h = dims
     with open(file_path, "rb") as f:
         data = np.fromfile(f, dtype="<u2", count=w * h * 3)
@@ -614,10 +620,10 @@ def _decode_dng(file_path: str, expansion: Optional[float] = None) -> tuple[np.n
     try:
         peeked_3ch = _peek_linear_dng_rgb(file_path)
     except Exception as e:
-        raise ValueError(f"Failed to read LinearRaw data from {file_path}: {e}") from e
+        raise ValueError(tr("Failed to read LinearRaw data from {value}: {value1}", value=file_path, value1=e)) from e
     if peeked_3ch is None:
-        raise ValueError(f"No LinearRaw IFD found in {file_path}")
-    rgb, _wb_gains = peeked_3ch
+        raise ValueError(tr("No LinearRaw IFD found in {value}", value=file_path))
+    rgb = peeked_3ch[0]
     if expansion is not None and expansion > 1.0:
         rgb = _expand(rgb, expansion)
 
@@ -626,8 +632,12 @@ def _decode_dng(file_path: str, expansion: Optional[float] = None) -> tuple[np.n
         # DefaultCrop* trimmed rgb but the HDRi IR page is still full sensor size. Fail loudly
         # instead of pairing misaligned planes on export.
         raise ValueError(
-            f"LinearRaw RGB {rgb.shape[:2]} and IR plane {ir.shape[:2]} size "
-            f"mismatch in {file_path} (DefaultCrop* tag with an HDRi IR page?)"
+            tr(
+                "LinearRaw RGB {value} and IR plane {value1} size mismatch in {value2} (DefaultCrop* tag with an HDRi IR page?)",
+                value=rgb.shape[:2],
+                value1=ir.shape[:2],
+                value2=file_path,
+            )
         )
     orientation = read_orientation(file_path)
     rgb = apply_exif_orientation(rgb, orientation)
@@ -641,7 +651,9 @@ def _decode_camera_raw_buffer(file_path: str, demosaic: str = DemosaicMode.AUTO)
 
     Returns (f32, camera_wb, source_meta, lens); `lens` is bound to this decode's visible area.
     """
-    raw = rawpy.imread(file_path)
+    raw: Any = rawpy.imread(file_path)
+    if is_arq(file_path):
+        raw = ArqRaw(raw)
     wb = _CameraWB(
         as_shot=tuple(raw.camera_whitebalance),  # type: ignore[arg-type]
         daylight=tuple(raw.daylight_whitebalance),  # type: ignore[arg-type]
@@ -649,7 +661,10 @@ def _decode_camera_raw_buffer(file_path: str, demosaic: str = DemosaicMode.AUTO)
     ts = raw.other.timestamp
     dt_str = ts.strftime("%Y:%m:%d %H:%M:%S") if ts else None
     algo, label = resolve_demosaic(raw, demosaic)
-    rgb = raw.postprocess(
+    lens = bind_decode(read_lens_metadata(file_path), raw)
+    f32 = postprocess_f32(
+        raw,
+        file_path,
         gamma=(1, 1),
         no_auto_bright=True,
         user_wb=[1, 1, 1, 1],
@@ -659,10 +674,7 @@ def _decode_camera_raw_buffer(file_path: str, demosaic: str = DemosaicMode.AUTO)
         user_flip=0,
         adjust_maximum_thr=0.0,
     )
-    lens = bind_decode(read_lens_metadata(file_path), raw)
     raw.close()
-    rgb = ensure_rgb(rgb)
-    f32 = uint16_to_float32(rgb)
     orientation = read_orientation(file_path)
     f32 = apply_exif_orientation(f32, orientation)
     meta = _SourceMeta(datetime=dt_str, demosaic=label)
@@ -706,6 +718,7 @@ def _decode_camera_raw_triplet(
     file_path: str, rgbscan: RgbScanConfig, demosaic: str = DemosaicMode.AUTO
 ) -> tuple[np.ndarray, None, Optional[_CameraWB], _SourceMeta]:
     """Decode three narrowband exposures and merge into one RGB buffer."""
+    demosaic = triplet_demosaic(demosaic)
     primary_f32, wb, meta, _ = _decode_camera_raw_buffer(file_path, demosaic)
     file_meta = _read_source_meta_tiff(file_path)
     merged_meta = _SourceMeta(
@@ -748,6 +761,7 @@ def _decode_stitch_part(
     wb: Optional[_CameraWB] = None
     meta = _SourceMeta()
     if is_triplet:
+        demosaic = triplet_demosaic(demosaic)
         primary_f32, wb, meta, _ = _decode_camera_raw_buffer(file_path, demosaic)
         cache: dict[str, np.ndarray] = {file_path: primary_f32}
 

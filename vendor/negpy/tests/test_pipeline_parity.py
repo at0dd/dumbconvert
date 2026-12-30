@@ -88,7 +88,7 @@ def _make_curved_negative(h: int = 320, w: int = 320) -> np.ndarray:
     for ch in range(3):
         log[:, :, ch] = (-0.2 + mask[ch] - gamma[ch] * E - curv[ch] * E * E)[:, None]
     gx = slice(int(0.82 * w), w)
-    log[:, gx, 1], log[:, gx, 0], log[:, gx, 2] = -0.22, -0.42, -0.62
+    log[:, gx, 1], log[:, gx, 0], log[:, gx, 2] = -0.31, -0.42, -0.62
     return (10.0**log).astype(np.float32)
 
 
@@ -269,7 +269,7 @@ class TestExposureParity:
     def test_toe_shoulder_heavy(self):
         s = replace(
             _make_base_settings(),
-            exposure=ExposureConfig(toe=1.0, toe_width=5.0, shoulder=1.0, shoulder_width=5.0),
+            exposure=ExposureConfig(toe=1.0, shoulder=1.0),
         )
         self._run_and_compare(s)
 
@@ -508,13 +508,9 @@ class TestLabParity:
         self._run_and_compare(s)
 
     def test_saturation_gamut_aware_knee_tight_parity(self):
-        """Tight-tolerance guard for the Saturation gamut knee (oklab_chroma_block in
-        negpy_core and its lab.wgsl mirror). A wrong matrix direction in one engine's
-        gamut check gives a CPU/GPU max diff of about 0.06 on deeply saturated content,
-        invisible to this class's looser default tolerance (atol/rtol=1.5e-1). Uses a
-        strongly color-biased synthetic frame (unlike _make_synthetic_image's
-        gentler gradient) specifically to drive real pixels into the gamut-aware
-        knee, not just the byte-exact identity/no-knee fast path."""
+        """Tight-tolerance guard for the Saturation gamut knee (oklab_chroma_block and its lab.wgsl
+        mirror): a wrong matrix direction in one engine hides under this class's default tolerance.
+        The color-biased frame drives pixels into the knee."""
         rng = np.random.default_rng(5)
         h, w = 64, 64
         grad = np.linspace(0.05, 0.9, w, dtype=np.float32)
@@ -891,6 +887,13 @@ class TestToningParity:
         self._run_and_compare(s)
         diff = np.abs(self._gpu_result(s) - self._gpu_result(self._bw_settings()))
         assert float(diff.max()) > 1e-3
+
+    def test_copper_weakens_the_black_on_both_engines(self):
+        s = self._bw_settings(copper_strength=1.0)
+        s = replace(s, exposure=replace(s.exposure, grade=60.0, paper_profile="ilford_fb_classic"))
+        self._run_and_compare(s)
+        darkest = self._gpu_result(s)[..., :3].reshape(-1, 3).min(axis=0)
+        assert darkest[0] > darkest[2] + 0.02
 
     def test_chemical_vanadium(self):
         s = self._bw_settings(vanadium_strength=0.8)

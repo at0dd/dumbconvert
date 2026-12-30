@@ -1,3 +1,4 @@
+pub mod ahd;
 pub mod altprocess;
 pub mod analysis;
 pub mod autocrop;
@@ -36,7 +37,6 @@ pub mod stitch;
 pub mod toning;
 pub mod transfer;
 pub mod warp;
-pub mod xtrans;
 pub mod zones;
 
 use pyo3::Python;

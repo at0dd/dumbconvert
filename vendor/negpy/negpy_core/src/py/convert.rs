@@ -116,7 +116,44 @@ fn luma_to_uint<'py>(
     })
 }
 
-/// `rgb_to_rgba_into(src, dst)`: the first three channels of `src` into the HxWx4 `dst`.
+/// `NonStandardFileWrapper.postprocess` of a contiguous float32 HxW or HxWxC array into uint8
+/// or uint16 codes: the R and B of `gains`, LibRaw's display curve when `gamma` is set.
+#[pyfunction]
+#[pyo3(signature = (img, gains, gamma, bit_depth))]
+fn display_decode<'py>(
+    py: Python<'py>,
+    img: PyReadonlyArrayDyn<'py, f32>,
+    gains: Option<(f32, f32, f32)>,
+    gamma: bool,
+    bit_depth: u8,
+) -> PyResult<Bound<'py, PyAny>> {
+    let cn = match img.shape()[..] {
+        [_, _] => 1,
+        [_, _, cn] if cn > 0 => cn,
+        _ => return Err(PyValueError::new_err("needs an HxW or HxWxC array")),
+    };
+    if gains.is_some() && cn < 3 {
+        return Err(PyValueError::new_err("gains need three channels"));
+    }
+    let c = convert::DisplayDecode {
+        gains: gains.map(|(r, _, b)| (r, b)),
+        gamma,
+    };
+    let src = contiguous(&img)?;
+    Ok(if bit_depth == 16 {
+        filled::<u16>(py, img.shape(), "uint16", |d| {
+            convert::display_decode(src, cn, c, d)
+        })?
+        .into_any()
+    } else {
+        filled::<u8>(py, img.shape(), "uint8", |d| {
+            convert::display_decode(src, cn, c, d)
+        })?
+        .into_any()
+    })
+}
+
+/// `rgb_to_rgba_into(src, dst)`: the first three channels of `src` into the HxWx4 `dst`, alpha 1.
 #[pyfunction]
 fn rgb_to_rgba_into(
     py: Python<'_>,
@@ -128,19 +165,16 @@ fn rgb_to_rgba_into(
         return Err(PyValueError::new_err("needs HxWx3 into HxWx4"));
     }
     let cn = s.dim().2;
-    if let (Some(src), Some(dst)) = (s.as_slice(), d.as_slice_mut()) {
+    let dst = d
+        .as_slice_mut()
+        .ok_or_else(|| PyValueError::new_err("needs a contiguous destination"))?;
+    if let Some(src) = s.as_slice() {
         super::detach(py, dst.len(), || convert::rgb_to_rgba(src, cn, dst));
         return Ok(());
     }
-    super::detach(py, 0, || {
-        for (srow, mut drow) in s.outer_iter().zip(d.outer_iter_mut()) {
-            for (sp, mut dp) in srow.outer_iter().zip(drow.outer_iter_mut()) {
-                for c in 0..3 {
-                    dp[c] = sp[c];
-                }
-            }
-        }
-    });
+    let rows: Option<Vec<&[f32]>> = s.outer_iter().map(|row| row.to_slice()).collect();
+    let rows = rows.ok_or_else(|| PyValueError::new_err("needs contiguous rows"))?;
+    super::detach(py, dst.len(), || convert::rgb_to_rgba_rows(&rows, cn, dst));
     Ok(())
 }
 
@@ -158,23 +192,27 @@ fn rgba_to_rgb_into(
     if oy + h > s.dim().0 || ox + w > s.dim().1 || s.dim().2 < 3 || dc < 3 {
         return Err(PyValueError::new_err("region outside the source"));
     }
-    super::detach(py, 0, || {
-        for (y, mut drow) in d.outer_iter_mut().enumerate() {
-            let srow = s.index_axis(numpy::ndarray::Axis(0), oy + y);
-            // A padded readback has whole RGBA rows: copy them as slices when it does.
-            if let (Some(sr), Some(dr)) = (srow.as_slice(), drow.as_slice_mut()) {
-                let sc = srow.dim().1;
-                for (dp, sp) in dr.chunks_exact_mut(dc).zip(sr[ox * sc..].chunks_exact(sc)) {
-                    dp[..3].copy_from_slice(&sp[..3]);
+    super::detach(py, h * w, || {
+        use rayon::prelude::*;
+        let rows: Vec<_> = d.outer_iter_mut().enumerate().collect();
+        rows.into_par_iter()
+            .with_min_len(16)
+            .for_each(|(y, mut drow)| {
+                let srow = s.index_axis(numpy::ndarray::Axis(0), oy + y);
+                // A padded readback has whole RGBA rows: copy them as slices when it does.
+                if let (Some(sr), Some(dr)) = (srow.as_slice(), drow.as_slice_mut()) {
+                    let sc = srow.dim().1;
+                    for (dp, sp) in dr.chunks_exact_mut(dc).zip(sr[ox * sc..].chunks_exact(sc)) {
+                        dp[..3].copy_from_slice(&sp[..3]);
+                    }
+                    return;
                 }
-                continue;
-            }
-            for (x, mut dp) in drow.outer_iter_mut().enumerate() {
-                for c in 0..3 {
-                    dp[c] = srow[[ox + x, c]];
+                for (x, mut dp) in drow.outer_iter_mut().enumerate() {
+                    for c in 0..3 {
+                        dp[c] = srow[[ox + x, c]];
+                    }
                 }
-            }
-        }
+            });
     });
     Ok(())
 }
@@ -445,5 +483,6 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(uint16_to_float32, m)?)?;
     m.add_function(wrap_pyfunction!(luma_to_uint, m)?)?;
     m.add_function(wrap_pyfunction!(rgb_to_rgba_into, m)?)?;
+    m.add_function(wrap_pyfunction!(display_decode, m)?)?;
     m.add_function(wrap_pyfunction!(rgba_to_rgb_into, m)?)
 }

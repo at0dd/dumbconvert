@@ -1,4 +1,5 @@
 import errno
+import functools
 import os
 from pathlib import Path
 import stat
@@ -44,6 +45,17 @@ def _usable_user_dir(base: Path) -> Optional[str]:
         return None
 
 
+@functools.cache
+def _xdg_documents_dir() -> Optional[Path]:
+    """The ``xdg-user-dir DOCUMENTS`` answer, once per process: every WorkspaceConfig resolves the user dir."""
+    try:
+        out = subprocess.check_output(["xdg-user-dir", "DOCUMENTS"], stderr=subprocess.DEVNULL)
+    except (subprocess.CalledProcessError, FileNotFoundError):
+        return None
+    path_str = out.decode("utf-8").strip()
+    return Path(path_str) if path_str else None
+
+
 def get_default_user_dir() -> str:
     """Resolve the user directory, defaulting to Documents/NegPy with platform-native detection."""
     env_path = os.getenv("NEGPY_USER_DIR")
@@ -77,15 +89,8 @@ def get_default_user_dir() -> str:
         if xdg_docs:
             docs_dir = Path(xdg_docs)
 
-        # fallback to xdg-user-dir
         if not docs_dir:
-            try:
-                out = subprocess.check_output(["xdg-user-dir", "DOCUMENTS"], stderr=subprocess.DEVNULL)
-                path_str = out.decode("utf-8").strip()
-                if path_str:
-                    docs_dir = Path(path_str)
-            except (subprocess.CalledProcessError, FileNotFoundError):
-                pass
+            docs_dir = _xdg_documents_dir()
 
         # fallback to user-dirs.dirs
         if not docs_dir:
@@ -144,14 +149,8 @@ def apply_umask_mode(path: str) -> None:
 
 
 def replace_file(src: str, dst: str, *, timeout: float = 2.0, interval: float = 0.02) -> None:
-    """Atomically replace dst with src.
-
-    On Windows, retry transient sharing violations and access errors that occur when
-    external processes (such as antivirus scanners, indexers, or file watchers like
-    Adobe Bridge) momentarily hold an open handle to the newly written temporary file
-    or destination. If dst is marked read-only on Windows, its read-only attribute
-    is cleared before replacing.
-    """
+    """Atomically replace dst with src. On Windows, retry while another process (an antivirus
+    scanner, an indexer, Adobe Bridge) holds either file open, and clear a read-only attribute on dst."""
     if sys.platform != "win32":
         os.replace(src, dst)
         return

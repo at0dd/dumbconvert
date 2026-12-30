@@ -1,6 +1,5 @@
 from dataclasses import replace
-from types import SimpleNamespace
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 
 import numpy as np
 
@@ -22,8 +21,8 @@ def _scene() -> np.ndarray:
 
 
 def _stroke(x, y, dx, dy, *, diameter=24.0, strength=1.0, feather=0.0, match=False, points=None):
-    pts = points or [[x / W, y / H]]
-    return (pts, diameter * HEAL_SIZE_REF / W, dx / W, dy / H, strength, feather, match)
+    pts = points or [[x / (W - 1), y / (H - 1)]]
+    return (pts, diameter * HEAL_SIZE_REF / W, dx / (W - 1), dy / (H - 1), strength, feather, match)
 
 
 def test_copies_the_source_over_the_destination():
@@ -112,23 +111,6 @@ def test_run_pipeline_renders_the_clone():
         proc.run_pipeline(img, cfg, "src", render_size_ref=300, prefer_gpu=False, readback_metrics=False)
         proc.run_pipeline(img, cfg, "src", render_size_ref=300, prefer_gpu=False, readback_metrics=False)
     assert spy.call_count == 1
-
-
-def _controller(source=None, offset=None):
-    from negpy.desktop.controller import AppController
-
-    state = SimpleNamespace(
-        config=WorkspaceConfig(),
-        clone_picking=False,
-        clone_source=source,
-        clone_offset=offset,
-        metrics_lock=MagicMock(),
-        last_metrics={"uv_grid": _uv_grid()},
-    )
-    ctrl = SimpleNamespace(state=state, session=MagicMock(), request_render=MagicMock(), set_status=MagicMock())
-    ctrl.session.update_config.side_effect = lambda cfg, persist: setattr(state, "config", cfg)
-    commit = AppController.handle_clone_stroke_completed.__get__(ctrl)
-    return ctrl, commit
 
 
 def _uv_grid(h=101, w=101) -> np.ndarray:
