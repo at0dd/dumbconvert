@@ -33,7 +33,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 import numpy as np
-from PySide6.QtCore import Property, QEasingCurve, QEvent, QVariantAnimation, QItemSelectionModel, QPropertyAnimation, QObject, QPoint, QPointF, QRect, QRectF, QRunnable, QSize, QSizeF, Qt, QThreadPool, QTimer, QUrl, Signal
+from PySide6.QtCore import Property, QByteArray, QEasingCurve, QEvent, QVariantAnimation, QItemSelectionModel, QPropertyAnimation, QObject, QPoint, QPointF, QRect, QRectF, QRunnable, QSize, QSizeF, Qt, QThreadPool, QTimer, QUrl, Signal
 from PySide6.QtGui import (QBrush, QColor, QCursor, QDesktopServices, QFont, QFontDatabase, QFontMetrics, QIcon, QImage, QKeySequence, QLinearGradient,
                            QRadialGradient,
                            QPainter, QPainterPath, QPen, QPolygonF,
@@ -4000,6 +4000,17 @@ class MainWindow(QMainWindow):
         if e.type() in (QEvent.StyleChange, QEvent.FontChange) and hasattr(self, "tab_plate"):
             QTimer.singleShot(0, self._fit_left_to_tabs)
 
+    def _save_window(self):
+        """Remember the window's size and place for the next start."""
+        settings().setValue("window", self.saveGeometry())
+
+    def _restore_window(self):
+        """The size and place the window had when the app was last quit. Qt moves it back into view
+        when the screen it was on is gone."""
+        saved = settings().value("window")
+        if isinstance(saved, QByteArray):
+            self.restoreGeometry(saved)
+
     def _fit_left_to_tabs(self):
         """The rolls column is as wide as the tab bar over it: a wider system font (Windows) widens both."""
         for w in (self.tab_plate, *self.tab_plate.findChildren(QWidget)):
@@ -4030,6 +4041,7 @@ class MainWindow(QMainWindow):
         QApplication.instance().installEventFilter(self._wheel_guard)
         self.setWindowTitle(APP_NAME)
         self.resize(1500, 950)
+        self._restore_window()
         self.setAcceptDrops(True)
 
         self.groups: list[Group] = []
@@ -4482,6 +4494,7 @@ class MainWindow(QMainWindow):
         self._fullscreen = on
         if on:
             self._was_maximized = self.isMaximized()
+            self._save_window()                   # quitting from here: the next start opens the window, not this view
             self.set_tab(0)
         self.backdrop.black = on
         self.tab_row.setVisible(not on)
@@ -6140,6 +6153,8 @@ class MainWindow(QMainWindow):
             if answer == "cancel" or (answer == "save" and not self.save_session()):
                 e.ignore()
                 return
+        if not self._fullscreen:
+            self._save_window()
         self.export_pool.clear()                      # exports not started yet are dropped
         self._recovery_timer.stop()
         if self._recovery_on:

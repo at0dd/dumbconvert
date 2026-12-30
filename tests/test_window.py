@@ -13,7 +13,7 @@ from PIL import Image
 from PySide6.QtCore import QMimeData, QPoint, QPointF, Qt, QUrl
 from PySide6.QtGui import QCloseEvent, QDragEnterEvent, QDragLeaveEvent, QDragMoveEvent, QDropEvent
 
-from support import TMP, AppTestCase, app, engine, exif_panel, idle, painted, pump, qapp, test_file, test_roll, window
+from support import TMP, AppTestCase, app, close, engine, exif_panel, idle, painted, pump, qapp, test_file, test_roll, window
 
 
 class WindowTestCase(AppTestCase):
@@ -479,6 +479,36 @@ class SessionTest(WindowTestCase):
         e = QCloseEvent()
         self.win.closeEvent(e)
         return e.isAccepted()
+
+    def test_the_window_opens_as_it_was_left(self):
+        self.addCleanup(app.settings().remove, "window")
+        win = self.open_empty()
+        win.setGeometry(40, 50, 700, 560)
+        pump(0.1)
+        left = win.height()              # the test screen is narrower than the window: only its height is free
+        self.assertTrue(self.quit())
+        again = app.MainWindow()
+        self.addCleanup(close, again)
+        again.show()
+        pump(0.1)
+        self.assertEqual(again.height(), left)
+
+    def test_quitting_from_the_full_screen_photo_keeps_the_window_size(self):
+        self.addCleanup(app.settings().remove, "window")
+        win = self.open_roll(1)
+        win.setGeometry(40, 50, 700, 560)
+        pump(0.1)
+        left = win.height()
+        win.toggle_fullscreen()
+        pump(0.2)
+        win.session_dirty = lambda: False
+        self.assertTrue(self.quit())
+        again = app.MainWindow()
+        self.addCleanup(close, again)
+        again.show()
+        pump(0.1)
+        self.assertFalse(again.isFullScreen())
+        self.assertEqual(again.height(), left)
 
     def test_the_recovery_file_follows_the_work(self):
         win = self.open_roll(2)
