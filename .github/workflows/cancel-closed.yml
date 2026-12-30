@@ -3,7 +3,7 @@
 name: Cancel closed
 
 on:
-  pull_request_target:       # also runs for forks and for conflicts; safe, as it runs no code of theirs
+  pull_request:              # not pull_request_target, which GitHub blocks on public repositories
     types: [closed]
 
 permissions: {}
