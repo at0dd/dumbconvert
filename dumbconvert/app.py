@@ -4139,6 +4139,9 @@ class MainWindow(QMainWindow):
         self._thumb_timer.timeout.connect(self._refresh_all_thumbs)
         self._reanalyze_timer = QTimer(singleShot=True, interval=900)
         self._reanalyze_timer.timeout.connect(self._reanalyze_rolls)
+        self._remeasured: list[Group] = []         # rolls with a frame measured from another area (see _measured_anew)
+        self._remeasure_timer = QTimer(singleShot=True, interval=900)
+        self._remeasure_timer.timeout.connect(self._analyze_remeasured)
         # an edit becomes one undo step once the clicking/dragging pauses
         self._pick_target = "wb"                  # what the next click on the photo picks (toggle_pick)
         self._history_timer = QTimer(singleShot=True, interval=500)
@@ -4255,6 +4258,7 @@ class MainWindow(QMainWindow):
             "crop": (self.toggle_crop, None),
             "auto_crop": (lambda: self.current and self.autocrop_cb.toggle(), None),
             "auto_crop_refresh": (self.refresh_auto_crop, None),
+            "measure_crop": (self.measure_from_crop, None),
             "sync_roll": (self.sync_roll, None),
             "border": (self.toggle_border, None),
             "original": (self.toggle_original, None),
@@ -4834,6 +4838,21 @@ class MainWindow(QMainWindow):
             b.setMaximumWidth(16777215)
             holder.setFixedWidth(angle_width)
         lay.addWidget(self.straighten)
+        measure_label = QLabel("Measure")
+        measure_label.setObjectName("rowLabel")
+        self.measure_auto_btn = button("Auto", self.measure_auto, "toggle")
+        self.measure_auto_btn.setToolTip("Measure the exposure on the picture DumbConvert finds in the scan")
+        self.measure_crop_btn = button("From crop", self.measure_from_crop, "toggle")
+        self._tip(self.measure_crop_btn, "Too dark or too light? Measure the exposure inside your crop only. "
+                                         "Changed the crop since? Click again", "measure_crop")
+        measure_row = QHBoxLayout()
+        measure_row.setSpacing(6)
+        measure_row.addWidget(measure_label)
+        measure_row.addStretch(1)
+        for b in (self.measure_auto_btn, self.measure_crop_btn):
+            b.setCheckable(True)
+            measure_row.addWidget(b)
+        lay.addLayout(measure_row)
         right.addWidget(p)
 
         self.steppers: dict[str, Stepper] = {}
@@ -6588,6 +6607,21 @@ class MainWindow(QMainWindow):
             if g.kind == "roll" and not g.analyzing and g.photos:
                 self.analyze_roll(g)
 
+    def _measured_anew(self, p: Photo):
+        """The frame's film is measured in another area: the colour its roll shares was pooled from the old
+        measurement, so it is measured again in a moment (B&W film shares no colour)."""
+        g = p.group
+        if g and g.kind == "roll" and not p.settings.grayscale and self._roll_is_neutral(g):
+            if g not in self._remeasured:
+                self._remeasured.append(g)
+            self._remeasure_timer.start()
+
+    def _analyze_remeasured(self):
+        rolls, self._remeasured = self._remeasured, []
+        for g in rolls:
+            if g in self.groups:
+                self.analyze_roll(g)
+
     # ----- Thumbnails ------------------------------------------------------
     def _placeholder(self) -> QIcon:
         pix = QPixmap(THUMB_SIZE, THUMB_SIZE * 2 // 3)
@@ -7016,6 +7050,7 @@ class MainWindow(QMainWindow):
             cb.setChecked(val)
             cb.blockSignals(False)
         self.autocrop_refresh.setEnabled(st.auto_crop)
+        self._show_measure()
         self._update_undo_buttons()
 
     # ----- Editing ---------------------------------------------------------
@@ -7345,6 +7380,8 @@ class MainWindow(QMainWindow):
 
     def _restore_photo(self, p: Photo, idx: int):
         snap = p.history[idx].copy()
+        if snap.analysis_rect != p.settings.analysis_rect and snap.rotation == p.settings.rotation and snap.mirror == p.settings.mirror:
+            self._measured_anew(p)
         for f in NOT_EDITS:                       # keep what was measured since
             setattr(snap, f, getattr(p.settings, f))
         p.settings, p.hindex = snap, idx
@@ -7610,6 +7647,55 @@ class MainWindow(QMainWindow):
         snap = st.copy()
         self.pool.start(Job(lambda: engine.find_auto_crop(p.path, snap),
                             lambda r: self.signals.autocrop.emit(p, key, r)), URGENT)
+
+    # ----- Measure: where the exposure is read ---------------------------------
+    # Automatic, or inside the crop as it was when From crop was clicked: a crop changed later never
+    # moves the exposure by itself.
+    def measure_from_crop(self):
+        """Read the exposure inside the crop, on this frame and every other selected one, each in its own."""
+        frames = {ph: ph.settings.crop or (ph.settings.auto_rect if ph.settings.auto_crop else None)
+                  for ph in self._measure_frames()}
+        missing = sum(area is None for area in frames.values())
+        if missing == len(frames):
+            self.statusBar().showMessage("Crop the photo first: the exposure is measured inside the crop.", 5000)
+        else:
+            self._measure({ph: area for ph, area in frames.items() if area is not None})
+            self.statusBar().showMessage("Exposure measured from the crop."
+                                         + (f" {missing} frame(s) have no crop and stay as they were." if missing else ""), 5000)
+        self._show_measure()
+
+    def measure_auto(self):
+        """Back to the automatic measurement, on this frame and every other selected one."""
+        self._measure({ph: None for ph in self._measure_frames()})
+        self._show_measure()
+
+    def _measure_frames(self) -> list[Photo]:
+        return [self.current] + self.selected_others() if self.current else []
+
+    def _measure(self, areas: dict):
+        """Measure each frame in its area (None: automatically), as one undo step."""
+        changed = [ph for ph, area in areas.items() if ph.settings.analysis_rect != area]
+        if not changed:
+            return
+        self._finish_edit()                       # an edit in progress keeps its own undo step
+        before, steps = self._seq_now, {}
+        for ph in changed:
+            ph.settings.analysis_rect = areas[ph]
+            self._step(ph)
+            steps[ph] = ph.hindex
+            self._measured_anew(ph)
+            if ph is not self.current:
+                self._dirty_thumbs.add(ph)
+        self._record_batch(steps, before)         # only the frames that changed: this one may have no crop
+        self._notice_batch(len(changed))
+        self.edited()
+        self._update_undo_buttons()
+
+    def _show_measure(self):
+        """The Measure buttons follow the frame."""
+        on = bool(self.current and self.current.settings.analysis_rect)
+        self.measure_auto_btn.setChecked(not on)
+        self.measure_crop_btn.setChecked(on)
 
     def _auto_crop_rect(self, p: Photo, area: QRectF) -> QRectF | None:
         """The frame's auto crop as a crop-tool rectangle (`area`: _straight_area), when it is known

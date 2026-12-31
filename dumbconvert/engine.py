@@ -209,7 +209,7 @@ class Settings:
     mirror: bool = False
     auto_crop: bool = False
     crop: tuple | None = None    # (x0, y0, x1, y1), 0..1, in the rotated image
-    analysis_rect: tuple | None = None   # area NegPy measures the film in (Recalc.)
+    analysis_rect: tuple | None = None   # area NegPy measures the film in, like `crop` (Measure: From crop)
     # "Advanced" panel (collapsed). Defaults chosen for scanning with a bright WHITE light:
     # a straight conversion (no print-paper look), full dye unmixing, fewer "neutralizing"
     # helpers (README, "Why these defaults").
@@ -339,7 +339,7 @@ def to_config(st: Settings, uncropped: bool = False, path: Path | None = None,
         "analysis_buffer": st.border,
         "analysis_rect": st.analysis_rect,
         # The film is read once, on the scan as loaded: crop, turn and straighten only frame it.
-        # A frame saved with an analysis_rect (an earlier version's Re-measure Inside Crop) meters in it.
+        # A frame with an analysis_rect (Measure: From crop) meters in that instead.
         "meter_as_loaded": True,
         # The black and white points skip the most extreme 0.05 % of the picture (on top of NegPy's
         # own 0.01 %): a few dust specks then cannot set them, so healing them leaves the rest alone
