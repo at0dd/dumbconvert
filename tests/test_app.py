@@ -373,6 +373,53 @@ class CropTest(AppTestCase):
         win.toggle_crop(apply=False)
         idle(win)
 
+    def test_a_picked_format_is_still_held_when_the_crop_opens_again(self):
+        # Bug: a 5:4 crop opened again as "Original", which then meant 5:4, and picking a format
+        # spread the frame over the film border that Auto crop had cut away
+        win, st = self.auto_cropped()
+        pv = win.preview
+        win.toggle_crop()
+        idle(win)
+        original = self.shape(pv)
+        for portrait in (False, True):
+            win.set_crop_format("5:4", portrait=portrait)
+            win.toggle_crop(apply=True)
+            idle(win)
+            saved = st.crop
+            win.toggle_crop()
+            idle(win)
+            self.assertEqual([n for n, b in win.ratio_btns.items() if b.isChecked()], ["5:4"])
+            self.assertAlmostEqual(pv.ratio, 0.8 if portrait else 1.25, places=4)
+            for a, b in zip(pv.crop.getCoords(), saved):
+                self.assertAlmostEqual(a, b, places=4)
+            win.set_crop_format("5:4")                  # picked again: not over the border
+            for a, b in zip(pv.crop.getCoords(), saved):
+                self.assertAlmostEqual(a, b, places=2)
+            win.set_crop_format("Original")             # the frame's own shape, not the crop's
+            self.assertAlmostEqual(self.shape(pv), original, delta=original * 0.01)
+            for a, b in zip(pv.crop.getCoords(), st.auto_rect):
+                self.assertAlmostEqual(a, b, places=2)
+        win.toggle_crop(apply=False)
+        idle(win)
+
+    def test_a_free_crop_opens_again_as_free(self):
+        win = self.open_frame()
+        pv = win.preview
+        win.toggle_crop()
+        idle(win)
+        win.set_crop_format("Free")
+        pv.crop = QRectF(0.1, 0.2, 0.8, 0.3)
+        win.toggle_crop(apply=True)
+        idle(win)
+        win.toggle_crop()
+        idle(win)
+        self.assertTrue(win.ratio_btns["Free"].isChecked())
+        self.assertIsNone(pv.ratio)
+        for a, b in zip(pv.crop.getCoords(), (0.1, 0.2, 0.9, 0.5)):
+            self.assertAlmostEqual(a, b, places=4)
+        win.toggle_crop(apply=False)
+        idle(win)
+
     def test_an_edge_pulls_on_its_own(self):
         win = self.open_frame()
         win.toggle_crop()

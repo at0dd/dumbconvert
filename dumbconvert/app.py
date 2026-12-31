@@ -8701,10 +8701,14 @@ class MainWindow(QMainWindow):
                 pv.crop = self._auto_crop_rect(self.current, area) or QRectF(0, 0, 1, 1)
                 self._crop_seed = pv.format_area = QRectF(pv.crop)
                 self._ensure_auto_crop(self.current)
+            name, ratio = ("Original" if self._crop_original else "Free"), self._crop_original
+            if c and pv.source is not None and pv.crop.width() > 0 and pv.crop.height() > 0:
+                name, ratio = self._reopen_format(c, area, pv.source.width() / max(pv.source.height(), 1))
             for n, b in self.ratio_btns.items():
-                b.setChecked(n == ("Original" if self._crop_original else "Free"))
-            pv.ratio, pv.ratio_follows = self._crop_original, self._crop_original is not None   # no refit: it is this shape
+                b.setChecked(n == name)
+            pv.ratio = None                      # the last crop's format must not refit this frame
             self._place_in_frame(pv.crop)        # the picture where it lies in the scan, until the whole scan arrives
+            pv.ratio, pv.ratio_follows = ratio, ratio is not None   # no refit: it is this shape
             self.crop_btn.setText("Apply")
             self.crop_btn.setProperty("go", True)
             self._mark(self.crop_btn, False)
@@ -8747,6 +8751,24 @@ class MainWindow(QMainWindow):
             return
         self._cut_to_frame(whole_view)
         self.request_preview()
+
+    def _reopen_format(self, saved: tuple, area: QRectF, shape: float) -> tuple[str, float | None]:
+        """Opening the crop tool on a crop of your own, `shape` (width / height) on screen: the format it
+        was made with and the ratio to hold. "Original" and the room for the formats are the frame's, not
+        the crop's: what Auto crop kept, when your crop lies in it, else the whole scan."""
+        pv, auto = self.preview, self.current.settings.auto_rect
+        if auto and all(a <= b + 0.002 for a, b in zip((*auto[:2], *saved[2:]), (*saved[:2], *auto[2:]))):
+            pv.format_area = self._to_tool(auto, area)
+        whole = shape * pv.crop.height() / pv.crop.width()
+        room = pv.format_area
+        self._crop_original = whole * room.width() / max(room.height(), 1e-6)
+        for name, ratio in self.CROP_FORMATS.items():
+            for held in (ratio, 1 / ratio) if ratio else ():
+                if abs(shape / held - 1) < 0.005:            # the picture on screen is rounded to pixels
+                    return name, held
+        if abs(shape / self._crop_original - 1) < 0.005:
+            return "Original", self._crop_original
+        return "Free", None
 
     def _straight_area(self, shown: float | None, cut: tuple | None = None) -> QRectF:
         """Where the crop tool's picture lies in the whole frame that crops are saved in: a straightened
