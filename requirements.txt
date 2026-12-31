@@ -13,3 +13,6 @@ piexif
 wgpu==0.31.1
 pillow-heif
 tzfpy
+# Auto orient: which way up a frame goes (its model is dumbconvert/models/orient_lite.onnx)
+photo-upright==0.3.1
+onnxruntime==1.32.0

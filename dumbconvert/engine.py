@@ -19,6 +19,7 @@ import functools
 import os
 import re
 import threading
+import traceback
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 
@@ -1992,6 +1993,28 @@ def auto_level(path: Path, st: Settings, long_edge: int = 1200, gpu: bool = Fals
         return None
     angle = round(float(skew.fine_rotation), 1)
     return angle if 0.2 <= abs(angle) <= 10.0 else None
+
+
+ORIENT_MODEL = Path(__file__).parent / "models" / "orient_lite.onnx"
+
+
+def upright_turns(path: Path, st: Settings, long_edge: int) -> int:
+    """The quarter turns counter-clockwise (0..3) that stand this frame upright, on top of its own rotation;
+    0 when the picture does not say (photo-upright's small model, on this computer).
+
+    It looks at the picture without the film border, which misleads it. Right after a `thumbnail` of the
+    same size it uses that one's decode. A frame is never lost over this: any failure leaves it as it is.
+    """
+    try:
+        from photo_upright import auto_orient
+
+        trial = st.copy()
+        if not trial.crop:
+            trial.auto_crop = True
+        return auto_orient(thumbnail(path, trial, long_edge), model="lite", path=ORIENT_MODEL).turns_ccw
+    except Exception:
+        traceback.print_exc()
+        return 0
 
 
 # ---------------------------------------------------------------------------

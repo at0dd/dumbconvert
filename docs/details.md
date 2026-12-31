@@ -128,6 +128,10 @@ metadata written into exported files: **date**, **location**, **camera**, **lens
 - **Roll details**: film stock, Develop preset, camera, lens, date shot (2024 / 2024-06 / 2024-06-21)
   and location, all written into exported files.
 
+- **Auto orient**: each frame you add is turned the right way up, from what is in the picture (people, sky, text...).
+  A frame whose way up is unclear stays as it was scanned; J / L turn it. It is not an edit: undo and Reset keep it.
+  The model is part of the app and runs on your computer. **Settings ▸ Auto orient** turns this off.
+
 ## Pro toolbar
 
 **Settings ▸ Pro toolbar** adds a strip above the photo. It looks like the toolbar under the photo and hides with
@@ -192,6 +196,7 @@ does not fit continues on a second sheet. The sheet is drawn by NegPy's contact-
 | Saturation | Chroma |
 | C / M / Y | Cyan / Magenta / Yellow filtration, balanced so a step of each moves the picture equally (yellow ×1.40, magenta ×0.87). One step = 0.02; the fader covers the full range |
 | L / Mirror / R | Rotation (quarter turns) / Flip horizontal |
+| Settings ▸ Auto orient | Rotation, found by [photo-upright](https://github.com/woodychow/photo-upright)'s lite model, which NegPy uses too after 0.72.0. It looks at the frame's thumbnail with the film border cropped off: with the border on, it turned some test frames the wrong way |
 | Crop: Edit / Auto | Manual crop rect / Auto Crop. Auto also levels a tilted scan (NegPy's frame-edge measure), unless you straightened it yourself |
 | Auto WB | DumbConvert's own: makes the least colourful pixels neutral by setting C/M/Y |
 | Settings (gear tab) ▸ Flat field | Flat field gain map from a photo of the bare light panel (NegPy's `compute_gain`), all images: fixes uneven light and vignetting |
@@ -291,3 +296,6 @@ merge. `vendor/negpy/UPSTREAM` names the exact NegPy commit it is based on. In a
 
 DumbConvert includes NegPy, so the whole project is **GPLv3** (see `LICENSE`).
 You can use and change it freely. If you share it, share the source under GPLv3 too.
+
+The Auto orient model (`dumbconvert/models/orient_lite.onnx`) is the lite model of
+[photo-upright](https://github.com/woodychow/photo-upright), under the Apache License 2.0 (`dumbconvert/models/LICENSE`).
