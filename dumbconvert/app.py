@@ -104,6 +104,8 @@ class Photo:
     hindex: int = -1
     exif: dict = field(default_factory=dict)      # this frame's own EXIF values (else the roll's)
     levelled: float = 0.0     # the angle Auto crop straightened it by (taken back when Auto goes off)
+    orient: bool = False      # just added: its first conversion also finds which way up it goes
+    upright: int = 0          # the quarter turns that found (Reset goes back to them, not to the scan's side)
     samplers: list = field(default_factory=list)  # colour samplers (Pro toolbar): QPointF, 0..1 of the picture
 
 
@@ -160,6 +162,14 @@ NOT_EDITS = ("roll_floors", "roll_ceils", "roll_axis", "roll_slope", "raw_wb", "
 # Settings that stay with one frame when copying settings to other frames.
 PER_FRAME = ("rotation", "fine_rotation", "mirror", "crop", "auto_crop", "auto_rect", "auto_key", "analysis_rect",
              "heal_spots", "heal_areas")
+
+
+def turned_rect(r: tuple | None, quarter_turns: int) -> tuple | None:
+    """A rectangle (0..1) after the picture it lies on turns: +1 = a quarter counter-clockwise."""
+    for _ in range(quarter_turns % 4 if r is not None else 0):
+        x0, y0, x1, y1 = r
+        r = (y0, 1 - x1, y1, 1 - x0)
+    return r
 
 
 def same_edits(a: engine.Settings, b: engine.Settings) -> bool:
@@ -634,7 +644,7 @@ def button(text: str, slot=None, name: str = "") -> QPushButton:
 
 # Preferences: the few choices that outlive a session (the Settings tab). Stored by macOS in
 # ~/Library/Preferences, next to the key bindings and the camera / lens presets.
-PREF_DEFAULTS = {"gpu": True, "border": True, "border_px": 80, "sync": "", "copy": "", "auto_crop_new": False, "scan_warnings": True, "flat_field": "", "light": "white", "export": "", "sheet": "", "accent": "purple", "pro": False, "vintage": False, "develop": "neutral"}
+PREF_DEFAULTS = {"gpu": True, "border": True, "border_px": 80, "sync": "", "copy": "", "auto_crop_new": False, "auto_orient_new": True, "scan_warnings": True, "flat_field": "", "light": "white", "export": "", "sheet": "", "accent": "purple", "pro": False, "vintage": False, "develop": "neutral"}
 
 
 def pref(key: str):
@@ -5217,6 +5227,9 @@ class MainWindow(QMainWindow):
         self.pref_develop.setCurrentIndex(max(self.pref_develop.findData(pref("develop")), 0))
         self.pref_develop.setFocusPolicy(Qt.StrongFocus)
         self.pref_develop.activated.connect(lambda _i: set_pref("develop", self.pref_develop.currentData() or "neutral"))
+        self.pref_autoorient = switch("auto_orient_new")
+        row(lay, "Auto orient", "Turns new frames upright.", self.pref_autoorient,
+            tip="Turn every frame you add the right way up, from what is in the picture; an unclear one stays as it was scanned")
         row(lay, "Develop", "How new frames are developed.", self.pref_develop,
             tip="Neutral is the plain conversion, DC Conversion balances each photo, DC Conversion + Grade finishes it for export")
 
@@ -5714,6 +5727,7 @@ class MainWindow(QMainWindow):
         engine.settings_for_stock(photo.settings, g.stock)
         photo.history, photo.hindex = [photo.settings.copy()], 0     # the automatic conversion: where undo ends
         g.photos.append(photo)
+        photo.orient = pref("auto_orient_new")
         self._start_loading(photo)
         if photo.settings.auto_crop:
             self.auto_level(photo, automatic=True)
@@ -5968,6 +5982,7 @@ class MainWindow(QMainWindow):
         now = vars(ph.settings)
         steps = ph.history[:1] + ph.history[1 + dropped:]       # the automatic conversion is where undo ends
         return {"path": str(ph.path), "settings": dict(now), "exif": ph.exif, "levelled": ph.levelled,
+                "upright": ph.upright, "orient": ph.orient,
                 "samplers": [(q.x(), q.y()) for q in ph.samplers],
                 "history": [{k: v for k, v in vars(st).items() if v != now[k] and k not in NOT_EDITS}
                             for st in steps],                   # of each step, what differs from the settings now
@@ -6155,6 +6170,7 @@ class MainWindow(QMainWindow):
                     st.stock = g.stock.get("displayName", "") if g.stock else ""
                 photo.exif = dict(e.get("exif") or {})
                 photo.levelled = e.get("levelled", 0.0)
+                photo.upright, photo.orient = int(e.get("upright") or 0) % 4, bool(e.get("orient"))
                 photo.samplers = [QPointF(x, y) for x, y in e.get("samplers", [])]
                 photo.history = [engine.Settings(**{**vars(st), **known(step)}) for step in e.get("history", [])]
                 photo.hindex = min(max(e.get("hindex", 0), 0), len(photo.history) - 1)
@@ -6586,12 +6602,19 @@ class MainWindow(QMainWindow):
             self._thumb_again.add(p)
             return
         self._thumb_busy.add(p)
-        st = p.settings.copy()
-        self.pool.start(Job(lambda: engine.thumbnail(p.path, st, GRID_RENDER),   # big enough for the Grid view
-                            lambda r: self.signals.thumb.emit(p, r)))
+        st, orient = p.settings.copy(), p.orient
+
+        def job():
+            img = engine.thumbnail(p.path, st, GRID_RENDER)      # big enough for the Grid view
+            return (img, engine.upright_turns(p.path, st, GRID_RENDER)) if orient else img
+        self.pool.start(Job(job, lambda r: self.signals.thumb.emit(p, r)))
 
     def on_thumb(self, p: Photo, result):
         self._thumb_busy.discard(p)
+        if isinstance(result, tuple):             # a new frame's first conversion, and the way up it found
+            result, turns = result
+            if self._stand_upright(p, turns):
+                result = np.ascontiguousarray(np.rot90(result, turns))
         if p in self._thumb_again:
             self._thumb_again.discard(p)
             self.render_thumb(p)
@@ -6609,6 +6632,28 @@ class MainWindow(QMainWindow):
             # a roll starts its shared analysis once every frame has loaded
             if g.kind == "roll" and not g.analyzed and not g.analyzing:
                 self.analyze_roll(g)
+
+    def _stand_upright(self, p: Photo, turns: int) -> bool:
+        """Turn a frame just added the right way up. It is part of its automatic conversion: not an edit,
+        and undo never takes it back. A frame you framed yourself meanwhile stays as you left it."""
+        if not p.orient:
+            return False
+        p.orient = False
+        cropping = p is self.current and self.preview.crop_mode
+        framed = any(st.rotation or st.mirror or st.crop or st.analysis_rect for st in [p.settings, *p.history])
+        if not turns or cropping or framed:
+            return False
+        p.upright = turns
+        for st in [p.settings, *p.history]:
+            st.rotation = turns
+            st.auto_rect = turned_rect(st.auto_rect, turns)
+        if p.neg is not None:                     # it crossfades into the conversion
+            p.neg = np.ascontiguousarray(np.rot90(p.neg, turns))
+        if p is self.current:
+            self._sync_base = p.settings.copy()
+            self._transform_shown(QTransform().rotate(-90 * turns))
+            self.request_preview()
+        return True
 
     def label_item(self, p: Photo):
         """The filmstrip shows only the frame number, drawn on the thumbnail (see paint_thumb)."""
@@ -7610,11 +7655,7 @@ class MainWindow(QMainWindow):
             return
         self.preview.reset_zoom()
 
-        def turn(r):
-            if r is None:
-                return None
-            x0, y0, x1, y1 = r
-            return (y0, 1 - x1, y1, 1 - x0) if quarter_turns > 0 else (1 - y1, x0, 1 - y0, x1)
+        turn = lambda r: turned_rect(r, quarter_turns)
         frames = [self.current] + self.selected_others()      # the selected frames turn too
         for ph in frames:
             st = ph.settings
@@ -7667,7 +7708,8 @@ class MainWindow(QMainWindow):
         """This frame's automatic conversion: what was measured and the film stock are kept."""
         old = p.settings
         new = engine.Settings(flat_field=old.flat_field, light=old.light, raw_wb=old.raw_wb, roll_floors=old.roll_floors,
-                              roll_ceils=old.roll_ceils, roll_axis=old.roll_axis, roll_slope=old.roll_slope)
+                              roll_ceils=old.roll_ceils, roll_axis=old.roll_axis, roll_slope=old.roll_slope,
+                              rotation=p.upright)
         engine.settings_for_stock(new, p.group.stock if p.group else None)
         new.auto_crop = pref("auto_crop_new")
         new.develop = engine.develop_for_stock(p.group.stock if p.group else None, pref("develop"))

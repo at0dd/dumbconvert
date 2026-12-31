@@ -31,7 +31,8 @@ class SlimTest(unittest.TestCase):
                      "PySide6/QtCore.abi3.so", "PySide6/QtPdf.abi3.so",
                      "PySide6/Qt/lib/QtCore.framework/QtCore", "PySide6/Qt/lib/QtPdf.framework/Versions/A/QtPdf",
                      "PySide6/Qt/plugins/imageformats/libqpdf.dylib", "PySide6/Qt/plugins/imageformats/libqjpeg.dylib",
-                     "PySide6/Qt/qml/QtQuick/plugin.dylib"):
+                     "PySide6/Qt/qml/QtQuick/plugin.dylib",
+                     "onnxruntime/capi/onnxruntime_pybind11_state.so", "onnxruntime/capi/libonnxruntime.1.32.0.dylib"):
             self.binary(name)
         link = self.fw / "PySide6/Qt/lib/QtPdf.framework/QtPdf"
         link.symlink_to("Versions/A/QtPdf")
@@ -58,7 +59,8 @@ class SlimTest(unittest.TestCase):
         self.assertEqual(left, {"imagecodecs/_jpegxl.abi3.so", "imagecodecs/__dot__dylibs/libjxl.dylib",
                                 "imagecodecs/__dot__dylibs/libhwy.dylib",       # needed by a library a kept codec needs
                                 "PySide6/QtCore.abi3.so", "PySide6/Qt/lib/QtCore.framework/QtCore",
-                                "PySide6/Qt/plugins/imageformats/libqjpeg.dylib"})
+                                "PySide6/Qt/plugins/imageformats/libqjpeg.dylib",
+                                "onnxruntime/capi/onnxruntime_pybind11_state.so"})
 
     def test_a_link_to_something_removed_stops_the_build(self):
         for ref in ("@rpath/QtPdf.framework/Versions/A/QtPdf", "@rpath/libblosc.dylib"):

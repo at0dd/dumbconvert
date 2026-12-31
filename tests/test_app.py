@@ -2328,6 +2328,7 @@ class LoadingRevealTest(AppTestCase):
         from unittest import mock
         app.set_pref("develop", "look")
         self.addCleanup(app.set_pref, "develop", "neutral")
+        self.pref("auto_orient_new", False)       # it looks at a cropped conversion of its own
         import threading
         gate = threading.Event()
         gate.set()

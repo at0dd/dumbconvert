@@ -29,6 +29,7 @@ rm -rf build dist
   --add-data "$N/VERSION:." \
   --add-data "LICENSE:." \
   --add-data "dumbconvert/icons:dumbconvert/icons" \
+  --add-data "dumbconvert/models:dumbconvert/models" \
   packaging/launch.py
 # What the app never uses (unused image codecs, Qt's PDF/QML/virtual keyboard); stops if anything still needs it
 .venv/bin/python packaging/slim.py dist/DumbConvert.app

@@ -87,6 +87,10 @@ def main(app: Path) -> int:
         if any(binding.name.startswith(fw + ".") for fw in QT_FRAMEWORKS):
             remove(binding, removed)
 
+    # ONNX Runtime (Auto orient): its Python module has the whole library built in; the separate one is for C programs
+    for lib in (frameworks / "onnxruntime" / "capi").glob("libonnxruntime*.dylib"):
+        remove(lib, removed)
+
     # PyInstaller links Frameworks and Resources to each other: drop the links to what was removed, which
     # a strict signature check (and Apple's notarization) refuses.
     for link in [f for f in app.rglob("*") if f.is_symlink() and not f.exists()]:

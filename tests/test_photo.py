@@ -279,6 +279,94 @@ class CropWithTheMouseTest(PhotoTestCase):
         self.assertTrue(win.current.settings.auto_crop and win.current.settings.auto_rect)
 
 
+class AutoOrientTest(PhotoTestCase):
+    def turns(self, n):
+        self.patch(engine, "upright_turns", lambda *_a: n)
+
+    def shape(self, img):
+        return "upright" if img.shape[0] > img.shape[1] else "wide"
+
+    def test_a_new_frame_stands_upright_and_that_is_no_edit(self):
+        self.turns(1)
+        win = self.open_roll(2)
+        for row, p in enumerate(win.photos):
+            self.assertEqual(p.settings.rotation, 1)
+            self.assertEqual((self.shape(p.thumb), self.shape(p.neg)), ("upright", "upright"))
+            self.assertFalse(win._frame_edited(row))
+        shown = win.preview.source
+        self.assertGreater(shown.height(), shown.width())
+        win.undo()
+        self.assertEqual(win.current.settings.rotation, 1, "undo turned it back on its side")
+
+    def test_the_filmstrip_shows_what_a_render_would(self):
+        win = self.open_roll(2)
+        p = win.photos[1]
+        first = engine.thumbnail(p.path, p.settings, app.GRID_RENDER)
+        for turns in (1, 2, 3):
+            with self.subTest(turns):
+                p.settings.rotation, p.orient = 0, True
+                p.history = [p.settings.copy()]
+                win.on_thumb(p, (first, turns))
+                want = engine.thumbnail(p.path, p.settings, app.GRID_RENDER)
+                self.assertEqual(p.thumb.shape, want.shape)
+                self.assertLess(np.abs(p.thumb.astype(int) - want).mean(), 3)
+
+    def test_reset_keeps_the_way_up(self):
+        self.turns(2)
+        win = self.open_frame()
+        win.rotate(1)
+        idle(win)
+        self.assertEqual(win.current.settings.rotation, 3)
+        win.reset_current()
+        idle(win)
+        self.assertEqual(win.current.settings.rotation, 2)
+        self.assertFalse(win._frame_edited(0))
+
+    def test_a_restored_session_keeps_it_and_does_not_look_again(self):
+        self.turns(2)
+        win = self.open_frame()
+        win.rotate(1)
+        data = win._session()
+        win.remove_group(win.group)
+        self.patch(engine, "upright_turns", lambda *_a: self.fail("looked again"))
+        win.restore_session(data)
+        idle(win)
+        p = win.current
+        self.assertEqual((p.settings.rotation, p.upright, p.history[0].rotation), (3, 2, 2))
+
+    def test_a_frame_not_looked_at_yet_is_looked_at_after_a_restart(self):
+        self.pref("auto_orient_new", False)
+        win = self.open_frame()
+        win.current.orient = True                 # quit before its first conversion was done
+        data = win._session()
+        win.remove_group(win.group)
+        self.turns(1)
+        win.restore_session(data)
+        idle(win)
+        self.assertEqual((win.current.settings.rotation, win.current.orient), (1, False))
+
+    def test_it_never_overrules_you(self):
+        win = self.open_roll(2)
+        p = win.photos[1]
+        for change in ({"rotation": 3}, {"mirror": True}, {"crop": (0.1, 0.1, 0.9, 0.9)}):
+            with self.subTest(change):
+                p.settings, p.orient = engine.Settings(**change), True
+                self.assertFalse(win._stand_upright(p, 1))
+                self.assertEqual(p.settings.rotation, change.get("rotation", 0))
+
+    def test_the_auto_crop_found_meanwhile_turns_with_the_frame(self):
+        win = self.open_roll(2)
+        p = win.photos[1]
+        p.orient, p.settings.auto_rect = True, (0.1, 0.2, 0.7, 0.9)
+        self.assertTrue(win._stand_upright(p, 2))
+        np.testing.assert_allclose(p.settings.auto_rect, (0.3, 0.1, 0.9, 0.8))
+
+    def test_switched_off_in_settings(self):
+        self.pref("auto_orient_new", False)
+        self.patch(engine, "upright_turns", lambda *_a: self.fail("looked anyway"))
+        self.assertEqual(self.open_frame().current.settings.rotation, 0)
+
+
 class StraightenInWindowTest(PhotoTestCase):
     def test_the_keys_tilt_a_little(self):
         win = self.open_frame()

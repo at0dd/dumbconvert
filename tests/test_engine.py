@@ -2,6 +2,8 @@
 
 import dataclasses
 import unittest
+from pathlib import Path
+from unittest import mock
 
 import numpy as np
 import tifffile
@@ -725,6 +727,52 @@ class FlatFieldColourTest(unittest.TestCase):
         # the panel falls off alike in every channel: a channel corrected less than the others tints the corners
         np.testing.assert_allclose(corner, corner.mean(), atol=0.01)
         np.testing.assert_allclose(centre, centre.mean(), atol=0.01)
+
+
+class UprightTest(unittest.TestCase):
+    """Which way up a frame goes, with the real model on a drawn picture."""
+
+    @staticmethod
+    def picture() -> np.ndarray:
+        """A shop sign: lettering has one way up."""
+        from PIL import ImageDraw, ImageFont
+        img = Image.new("RGB", (480, 320), (40, 90, 50))
+        d = ImageDraw.Draw(img)
+        d.rectangle((40, 60, 440, 260), outline="white", width=6)
+        d.text((240, 120), "BAKERY", fill="white", font=ImageFont.load_default(size=80), anchor="mm")
+        d.text((240, 210), "OPEN 7 DAYS", fill="white", font=ImageFont.load_default(size=48), anchor="mm")
+        return np.asarray(img)
+
+    def turns(self, img, st=None):
+        asked = []
+
+        def thumbnail(_path, settings, _edge):
+            asked.append(settings)
+            return np.ascontiguousarray(img)
+        with mock.patch.object(engine, "thumbnail", thumbnail):
+            return engine.upright_turns(Path("x.tif"), st or engine.Settings(), 480), asked[0]
+
+    def test_a_picture_is_turned_back_from_every_side(self):
+        for k in range(4):
+            with self.subTest(quarter_turns=k):
+                self.assertEqual(self.turns(np.rot90(self.picture(), k))[0], (4 - k) % 4)
+
+    def test_a_picture_without_a_way_up_is_left_alone(self):
+        self.assertEqual(self.turns(np.full((320, 480, 3), 128, np.uint8))[0], 0)
+
+    def test_it_looks_without_the_film_border(self):
+        st = engine.Settings()
+        self.assertTrue(self.turns(self.picture(), st)[1].auto_crop)
+        self.assertFalse(st.auto_crop, "the frame's own settings changed")
+
+    def test_a_failure_leaves_the_frame_as_it_is(self):
+        with mock.patch.object(engine, "ORIENT_MODEL", Path("missing.onnx")), mock.patch.object(engine.traceback, "print_exc"):
+            self.assertEqual(self.turns(self.picture())[0], 0)
+
+    def test_the_model_is_the_one_the_package_expects(self):
+        import hashlib
+        from photo_upright import MODELS
+        self.assertEqual(hashlib.sha256(engine.ORIENT_MODEL.read_bytes()).hexdigest(), MODELS["lite"].sha256)
 
 
 if __name__ == "__main__":
