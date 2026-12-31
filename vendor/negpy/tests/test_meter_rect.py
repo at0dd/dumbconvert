@@ -70,7 +70,33 @@ def test_bare_light_around_the_picture_is_kept_out_of_the_meters(monkeypatch):
     rect = resolve_meter_rect(_strip(True), GeometryConfig(), 1600.0)
     assert rect is not None, "the sprocket holes' bare light is metered as film"
     assert rect[1] >= 85 / 600 and rect[3] <= 515 / 600, "the meter box still holds a sprocket row"
-    assert resolve_meter_rect(_strip(False), GeometryConfig(), 1600.0) is None, "a rebate alone is not bare light"
+    no_holder = np.ascontiguousarray(_strip(False)[40:560])
+    assert resolve_meter_rect(no_holder, GeometryConfig(), 1600.0) is None, "a rebate alone is not bare light"
+
+
+def _holder_on_one_side(strip: float) -> np.ndarray:
+    """A 120 frame that runs off three sides of the scan: the opaque holder shows as a strip along the top only,
+    `strip` as bright as the light, deeper than the meters' 5 % buffer."""
+    rng = np.random.default_rng(2)
+    h, w = 600, 900
+    yy, xx = np.mgrid[0:h, 0:w]
+    img = _negative(0.15 + 0.5 * xx / (w - 1) + 0.15 * np.sin(yy / 23.0), rng)
+    img[:, :100] = img[:, 780:850] = (0.70, 0.45, 0.25)     # clear film between the frames
+    img[:42] = strip * np.float32((0.70, 0.45, 0.25))
+    return img
+
+
+def test_a_holder_along_one_side_is_kept_out_of_the_meters(monkeypatch):
+    # Delta 100 in a 120 holder: the film box did not stand out, so the whole scan was metered. The holder took
+    # the print's white point and the picture printed almost black.
+    from negpy.features.geometry import logic
+
+    monkeypatch.setattr(logic, "_film_box_stands_out", lambda img: False)
+    rect = resolve_meter_rect(_holder_on_one_side(0.0005), GeometryConfig(), 1600.0)
+    assert rect is not None, "the holder is metered as film"
+    assert rect[1] >= 42 / 600, "the meter box still holds the holder"
+    assert rect[2] - rect[0] > 0.6 and rect[3] - rect[1] > 0.6, "the meter box lost the picture"
+    assert resolve_meter_rect(_holder_on_one_side(0.015), GeometryConfig(), 1600.0) is None, "dense film is not a holder"
 
 
 def test_the_meter_key_follows_the_geometry_and_the_source_shape():

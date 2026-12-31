@@ -915,10 +915,10 @@ def meter_detection_key(geometry: GeometryConfig, shape: Tuple[int, ...]) -> str
 
 def resolve_meter_rect(img: ImageBuffer, geometry: GeometryConfig, preview_size: float) -> Optional[Tuple[float, float, float, float]]:
     """The picture box the meters read on a frame with no crop: the rect Auto Crop would keep, when the film
-    sits in an opaque holder or on bare light, or when the bare light shows around the picture without a closed
-    film box (sprocket holes of a strip that runs off the frame's edges). None when the film fills the frame,
-    which is metered whole."""
-    return resolve_autocrop_rect(img, geometry, preview_size, require_film_box=True, bare_light_box=True)
+    sits in an opaque holder or on bare light, or when either shows around the picture without a closed film box
+    (the sprocket holes, or one side of the holder, of a strip that runs off the frame's edges). None when the film
+    fills the frame, which is metered whole."""
+    return resolve_autocrop_rect(img, geometry, preview_size, require_film_box=True, surround_box=True)
 
 
 def _film_box_stands_out(img: np.ndarray) -> bool:
@@ -946,18 +946,30 @@ def _bare_light_around(img: np.ndarray, rect: tuple[float, float, float, float])
     return float(np.percentile(blue[~inside], 99.5)) > BARE_LIGHT_RATIO * max(float(np.percentile(blue[inside], 99.5)), 1e-6)
 
 
+# Luminance (the light = 1) under which a strip along the scan's edge is the holder, not dense film. Holders read
+# under 0.002 beside a soft edge, the densest film of the same Delta 100 roll 0.04.
+HOLDER_LUMA = 0.005
+
+
+def _holder_at_an_edge(img: np.ndarray) -> bool:
+    """True when the opaque holder shows as a strip along at least one edge of the scan."""
+    lum = _detection_luma(img)
+    whole = (0, lum.shape[0], 0, lum.shape[1])
+    return _trim_opaque_border(lum, whole, black=HOLDER_LUMA) != whole
+
+
 def resolve_autocrop_rect(
     img: ImageBuffer,
     geometry: GeometryConfig,
     preview_size: float,
     require_film_box: bool = False,
-    bare_light_box: bool = False,
+    surround_box: bool = False,
 ) -> Optional[Tuple[float, float, float, float]]:
     """The auto crop as a normalized rect in transformed-image space; the caller freezes it, so later renders crop
     the same at any resolution. Runs at AUTOCROP_DETECT_RES in GeometryProcessor order (rot90 -> flips -> fine
     rotation -> distortion -> keystone). Excludes Crop Offset, which get_manual_rect_coords adds per render; None when
-    too small, or with `require_film_box` when no film box stands out from a holder or bed (unless `bare_light_box`
-    and the bare light shows around the picture)."""
+    too small, or with `require_film_box` when no film box stands out from a holder or bed (unless `surround_box`
+    and the bare light or the holder shows around the picture)."""
     tmp, _ = _normalize_detection_input(img, AUTOCROP_DETECT_RES)
     tmp = apply_geometry_orientation(tmp, geometry.rotation, geometry.flip_horizontal, geometry.flip_vertical)
     tmp = np.ascontiguousarray(tmp.astype(np.float32, copy=False))
@@ -973,7 +985,7 @@ def resolve_autocrop_rect(
     if rh < 2 or rw < 2:
         return None
     no_film_box = require_film_box and not _film_box_stands_out(tmp)
-    if no_film_box and not bare_light_box:
+    if no_film_box and not surround_box:
         return None
     y1, y2, x1, x2 = get_autocrop_coords(
         tmp,
@@ -988,7 +1000,7 @@ def resolve_autocrop_rect(
     if y2 - y1 < 2 or x2 - x1 < 2:
         return None
     rect = (x1 / rw, y1 / rh, x2 / rw, y2 / rh)
-    if no_film_box and not _bare_light_around(tmp, rect):
+    if no_film_box and not (_bare_light_around(tmp, rect) or _holder_at_an_edge(tmp)):
         return None
     return rect
 
