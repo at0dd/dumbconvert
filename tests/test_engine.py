@@ -88,6 +88,30 @@ class HealTest(unittest.TestCase):
                 self.assertLess(left[True], 12, f"the {name} left the speck on the graphics card")
 
 
+class MeasureFromCropTest(unittest.TestCase):
+    def test_the_exposure_is_read_in_the_area(self):
+        # A holder the automatic measurement missed: it takes the print's white point and the picture goes
+        # dark. Measured from a crop that leaves it out, the frame prints as it does without the holder.
+        import tifffile
+        from negpy.services.rendering import image_processor
+
+        real = image_processor.resolve_meter_rect
+        image_processor.resolve_meter_rect = lambda *a, **kw: None
+        self.addCleanup(setattr, image_processor, "resolve_meter_rect", real)
+        clean = test_file("measure", border=False)
+        scan = tifffile.imread(clean)
+        scan[:int(0.09 * len(scan))] = 20
+        held = clean.with_name("measure_holder.tif")
+        tifffile.imwrite(held, scan, photometric="rgb")
+        area = (0.1, 0.2, 0.9, 0.9)
+
+        def level(path, **kw):
+            return float(np.median(engine.preview(path, engine.Settings(crop=area, **kw), 700)))
+        right = level(clean, analysis_rect=area)
+        self.assertLess(level(held), right - 40, "the test scan's holder does not darken the picture")
+        self.assertAlmostEqual(level(held, analysis_rect=area), right, delta=2)
+
+
 class AutoCropTest(unittest.TestCase):
     def setUp(self):
         self.f = test_file()

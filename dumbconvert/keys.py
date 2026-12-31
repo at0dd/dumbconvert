@@ -86,6 +86,7 @@ ACTIONS = [
     Action("fullscreen", "Full screen: only the photo (again, or Esc, to leave)", "Full", "view"),
     Action("auto_crop", "Auto crop on / off", "A.Crop", "geometry"),
     Action("auto_crop_refresh", "Auto crop: find the picture edges again", "Re-crop", "geometry"),
+    Action("measure_crop", "Measure the exposure from the crop", "Meter", "geometry"),
     Action("before", "Before (hold): the automatic conversion", "Before", "view", hold=True),
     Action("border", "White border on / off", "Border", "view"),
     Action("original", "Original scan (before conversion) on / off", "Orig.", "view"),

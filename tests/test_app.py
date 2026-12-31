@@ -219,6 +219,66 @@ class CropTest(AppTestCase):
         win.autocrop_cb.setChecked(False)
         self.assertFalse(win.autocrop_refresh.isEnabled())
 
+    def test_measure_from_crop(self):
+        win = self.open_frame()
+        st, box = win.current.settings, (0.3, 0.3, 0.7, 0.7)
+        self.assertTrue(win.measure_auto_btn.isChecked())
+        win.measure_crop_btn.click()
+        self.assertIsNone(st.analysis_rect, "measured with no crop")
+        self.assertFalse(win.measure_crop_btn.isChecked(), "the button is on although nothing was measured")
+        st.crop = box
+        win.edited()
+        win.measure_crop_btn.click()
+        idle(win)
+        self.assertEqual(st.analysis_rect, box)
+        self.assertTrue(win.measure_crop_btn.isChecked())
+        self.assertFalse(win.measure_auto_btn.isChecked())
+        st.crop = (0.4, 0.4, 0.6, 0.6)
+        win.edited()
+        idle(win)
+        self.assertEqual(st.analysis_rect, box, "a new crop moved the exposure by itself")
+        win.measure_crop_btn.click()
+        self.assertEqual(st.analysis_rect, st.crop, "a second click did not measure the new crop")
+        win.undo()
+        self.assertEqual(win.current.settings.analysis_rect, box)
+        self.assertEqual(win.current.settings.crop, (0.4, 0.4, 0.6, 0.6), "undo took the crop back too")
+        win.measure_auto_btn.click()
+        self.assertIsNone(win.current.settings.analysis_rect)
+        self.assertTrue(win.measure_auto_btn.isChecked())
+        win.undo()
+        self.assertEqual(win.current.settings.analysis_rect, box)
+        self.assertTrue(win.measure_crop_btn.isChecked(), "undo left the buttons behind")
+        win.rotate(+1)
+        turned = win.current.settings
+        self.assertEqual(turned.analysis_rect, app.turned_rect(box, 1), "the measured area did not turn with the picture")
+        win.reset_current()
+        self.assertIsNone(win.current.settings.analysis_rect, "Reset kept the measured area")
+        idle(win)
+
+    def test_measure_from_crop_on_several_frames(self):
+        # Each frame in its own crop; one with none stays as it was, and undo leaves it alone too
+        win = self.open_roll(3)
+        count = []
+        self.patch(app.MainWindow, "analyze_roll", lambda _win, g: count.append(g))
+        a, b, c = win.photos
+        a.settings.density = 1.2                     # an edit undo must not take back with the measuring
+        win.edited()
+        b.settings.crop, c.settings.crop = (0.2, 0.2, 0.8, 0.8), (0.3, 0.3, 0.7, 0.7)
+        win._step(b)
+        win._step(c)
+        win.grid.selectAll()
+        self.assertIs(win.current, a)
+        win.measure_crop_btn.click()
+        self.assertEqual([p.settings.analysis_rect for p in win.photos], [None, b.settings.crop, c.settings.crop])
+        idle(win)
+        pump(1.1)
+        self.assertEqual(count, [a.group], "a colour roll pools its frames' measurements: it must measure again, once")
+        win.undo()
+        self.assertEqual([p.settings.analysis_rect for p in win.photos], [None] * 3)
+        self.assertEqual(a.settings.density, 1.2, "undo took an edit back on a frame that was not measured")
+        self.assertEqual(b.settings.crop, (0.2, 0.2, 0.8, 0.8))
+        idle(win)
+
     def test_straightening_a_cropped_frame_does_not_zoom(self):
         # The live turn zoomed in to hide corners, then the real render (crop kept) zoomed back out.
         # A crop (auto or yours) stays put while the picture turns; with no crop NegPy trims the

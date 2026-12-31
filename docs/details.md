@@ -198,6 +198,7 @@ does not fit continues on a second sheet. The sheet is drawn by NegPy's contact-
 | L / Mirror / R | Rotation (quarter turns) / Flip horizontal |
 | Settings ▸ Auto orient | Rotation, found by [photo-upright](https://github.com/woodychow/photo-upright)'s lite model, which NegPy uses too after 0.72.0. It looks at the frame's thumbnail with the film border cropped off: with the border on, it turned some test frames the wrong way |
 | Crop: Edit / Auto | Manual crop rect / Auto Crop. Auto also levels a tilted scan (NegPy's frame-edge measure), unless you straightened it yourself |
+| Measure: Auto / From crop | Where the exposure is read. Auto: the picture found in the scan, without the holder or bare light around it (`meter_rect`), whatever your crop. From crop: inside your crop as it is when you click (`analysis_rect`), for a scan the automatic one reads wrong; keep the holder out of the crop. Changing the crop later leaves the exposure alone until you click again |
 | Auto WB | DumbConvert's own: makes the least colourful pixels neutral by setting C/M/Y |
 | Settings (gear tab) ▸ Flat field | Flat field gain map from a photo of the bare light panel (NegPy's `compute_gain`), all images: fixes uneven light and vignetting |
 | Refine ▸ Light: Exposure, Highlights, Shadows, Whites, Blacks | Lightroom-like tone controls on the finished positive (`exposure_ev`, `tone_*`, Lab stage) |
